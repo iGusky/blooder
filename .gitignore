@@ -7,5 +7,6 @@
 *.o
 *.obj
 /blooder
+/dist/
 # The binary's name before the project was renamed.
 /blood_explorer

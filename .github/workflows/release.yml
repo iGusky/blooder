@@ -1,0 +1,50 @@
+# Pushing a tag such as v0.0.1 builds the program and publishes it as a GitHub release.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: The tag, package.blood and CHANGELOG.md agree
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          grep -qF "version: \"$version\"" package.blood
+          grep -qF "## $version" CHANGELOG.md
+      - name: Build on Debian 12
+        run: docker run --rm -v "$PWD:/w" -w /w debian:12 sh tools/package-linux.sh
+      - name: It starts on an older system
+        run: |
+          out=$(docker run --rm -v "$PWD/dist:/w" ubuntu:22.04 /w/blooder-linux-x86_64/blooder /missing 2>&1 || true)
+          echo "$out"
+          test "$out" = "blooder: /missing: it doesn't exist"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="## $version" '$0 == v { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/SHA256SUMS.txt \
+            --verify-tag --title "blooder $version" --notes-file notes.md

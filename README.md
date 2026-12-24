@@ -32,7 +32,7 @@ mkdir -p ~/.local/bin
 cp blooder-linux-x86_64/blooder ~/.local/bin/
 ```
 
-It's a single file of about 1.3 MB. If `blooder` isn't found afterwards, add `~/.local/bin` to your `PATH`.
+It's a single file of about 1.5 MB. If `blooder` isn't found afterwards, add `~/.local/bin` to your `PATH`.
 
 ### From source
 
