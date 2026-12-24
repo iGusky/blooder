@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.0.2
 
 - Edit text files: press `e` in the viewer. With undo and redo, cut, copy and paste, and a warning before losing unsaved changes.
 - Saving replaces the file only once the new one is complete, and never over changes another program made.
