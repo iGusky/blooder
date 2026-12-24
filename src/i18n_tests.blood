@@ -8,13 +8,14 @@ const WHY: str = "w3w4"
 priv fn samples() -> Vec<Text> {
     [
         .EmptyDir, .LinkTag, .Items(0), .Items(1), .Items(27), .HiddenNames(1), .HiddenNames(27),
-        .HintsList, .HintsListWide, .HintsPath, .HintsViewer,
+        .HintsList, .HintsListWide, .HintsPath, .HintsViewer, .HintsEditor,
         .NewFileTitle, .NewFolderTitle, .NamePlaceholder, .DialogHint,
         .NameEmpty, .NameReserved, .NameHasSlash,
         .NothingToPaste, .AlreadyHere, .IntoItself, .CopyWord,
         .TextCopied(.Line), .TextCopied(.Selection), .TextCopied(.Lines(27)),
         .TextSent(.Line), .TextSent(.Selection), .TextSent(.Lines(27)),
         .CopyFailed, .NothingToCopy,
+        .EditingTag, .UnsavedTag, .LeaveTitle, .LeaveHint, .TextFull, .PasteHint, .WhyShared,
         .WhyNotFound, .WhyDenied, .WhyExists, .WhyNotDir, .WhyCantCopy, .WhyNoSpace, .WhyReadOnly,
         .WhyTooLong, .WhyOther(WHY),
     ]
@@ -24,10 +25,13 @@ priv fn samples() -> Vec<Text> {
 priv fn named() -> Vec<Text> {
     [
         .FileCopied(NAME), .FileCut(NAME), .FilePasted(NAME), .FileMoved(NAME), .Created(NAME),
+        .Saved(NAME), .ChangedOnDisk(NAME),
         .TooBig(NAME), .NotText(NAME),
         .CantOpen { what: NAME, why: WHY },
         .CantPaste { what: NAME, why: WHY },
         .CantCreate { what: NAME, why: WHY },
+        .CantEdit { what: NAME, why: WHY },
+        .CantSave { what: NAME, why: WHY },
     ]
 }
 
@@ -40,7 +44,7 @@ test "every text exists in every language, on one clean line" {
             assert !s.is_empty() && s.trim() == s && !s.contains("\n")
         }
         for t in named() { assert l.text(t).contains(NAME) }
-        let failures: Vec<Text> = [.CantOpen { what: NAME, why: WHY }, .CantPaste { what: NAME, why: WHY }, .CantCreate { what: NAME, why: WHY }]
+        let failures: Vec<Text> = [.CantOpen { what: NAME, why: WHY }, .CantPaste { what: NAME, why: WHY }, .CantCreate { what: NAME, why: WHY }, .CantEdit { what: NAME, why: WHY }, .CantSave { what: NAME, why: WHY }]
         for t in failures {
             assert l.text(t).contains(WHY)
         }
@@ -54,8 +58,9 @@ test "texts with a fixed space fit in it" {
         assert width(l, .HintsList) <= 78
         assert width(l, .HintsPath) <= 78
         assert width(l, .HintsViewer) <= 78
+        assert width(l, .HintsEditor) <= 78
         assert width(l, .HintsListWide) <= 114
-        let dialog: Vec<Text> = [.DialogHint, .NewFileTitle, .NewFolderTitle]
+        let dialog: Vec<Text> = [.DialogHint, .LeaveTitle, .LeaveHint, .NewFileTitle, .NewFolderTitle]
         for t in dialog { assert width(l, t) <= 46 }
     }
 }
@@ -65,7 +70,9 @@ test "the key hints name the real keys" {
         for key in ["c ", "x ", "v ", "n ", "q "] { assert l.text(.HintsList).contains(key) }
         for key in ["← ", "c ", "x ", "v ", "n ", "N ", ". ", "q "] { assert l.text(.HintsListWide).contains(key) }
         for key in ["←→ ", "q "] { assert l.text(.HintsPath).contains(key) }
-        for key in ["c ", "v ", "a ", "q "] { assert l.text(.HintsViewer).contains(key) }
+        for key in ["e ", "c ", "v ", "a ", "q "] { assert l.text(.HintsViewer).contains(key) }
+        for key in ["Esc ", "Ctrl+S ", "Ctrl+Z ", "Ctrl+Y ", "Ctrl+X "] { assert l.text(.HintsEditor).contains(key) }
+        for key in ["s ", "d ", "Esc "] { assert l.text(.LeaveHint).contains(key) }
     }
 }
 

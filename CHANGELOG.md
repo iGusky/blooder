@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Edit text files: press `e` in the viewer. With undo and redo, cut, copy and paste, and a warning before losing unsaved changes.
+- Saving replaces the file only once the new one is complete, and never over changes another program made.
+- Scroll long lines sideways with the touchpad or `Shift`+wheel, or by dragging a selection past the edge.
+
 ## 0.0.1
 
 The first release of blooder, a file explorer for the terminal.

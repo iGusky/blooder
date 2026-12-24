@@ -7,6 +7,10 @@ pub enum Mode {
     List
     Crumbs
     Viewer
+    /// Typing into the open file. There are unsaved changes only here and in `Leave`.
+    Edit
+    /// Asking what to do with the unsaved changes.
+    Leave
     Prompt
 }
 
@@ -177,28 +181,171 @@ fn open_file(mut app: App, name: str) -> () needs { std.sys.Fs } {
     }
 }
 
-fn copy_text(mut app: App) -> () needs { Clipboard } {
+/// Copies the selection or the line, answering whether it worked.
+fn copy_text(mut app: App) -> bool needs { Clipboard } {
     let text = app.viewer.to_copy()
     if text.is_empty() {
         app.complain(.NothingToCopy)
-        return
+        return false
     }
     let n = std.text.count(text, "\n") + 1
     let what: Amount = if app.viewer.selection() is .None { .Line } else if n == 1 { .Selection } else { .Lines(n) }
     match Clipboard.put(text) {
         .Desktop => app.say(.TextCopied(what))
         .Terminal => app.say(.TextSent(what))
-        .Failed => app.complain(.CopyFailed)
+        .Failed => {
+            app.complain(.CopyFailed)
+            return false
+        }
+    }
+    true
+}
+
+/// Starts editing the open file, reading it again in case it changed since it was opened.
+fn start_edit(mut app: App) -> () needs { std.sys.Fs, Owners } {
+    let path = app.viewer.path.clone()
+    let name = app.viewer.name.clone()
+    app.hush()
+    try {
+        match move open_text(path)? {
+            .Text(d) => {
+                if can_save(path)? {
+                    app.viewer.begin_edit(d.text.clone())
+                    app.mode = .Edit
+                } else {
+                    app.complain(.CantEdit { what: name, why: app.lang.text(.WhyShared) })
+                }
+            }
+            .TooBig => app.complain(.TooBig(name))
+            .NotText => app.complain(.NotText(name))
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => app.complain(.CantEdit { what: name.clone(), why: explain(app.lang, kind) })
     }
 }
 
-fn viewer_key(mut app: App, code: u32, mods: u8) -> tui.Action needs { Clipboard } {
+/// Saves the open file, answering whether it worked.
+fn save(mut app: App) -> bool needs { std.sys.Fs, Owners } {
+    let name = app.viewer.name.clone()
+    try {
+        match save_text(app.viewer.path, app.viewer.text, app.viewer.disk)? {
+            .Done => {}
+            .Changed => {
+                app.complain(.ChangedOnDisk(name))
+                return false
+            }
+            .Shared => {
+                app.complain(.CantSave { what: name, why: app.lang.text(.WhyShared) })
+                return false
+            }
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            app.complain(.CantSave { what: name.clone(), why: explain(app.lang, kind) })
+            return false
+        }
+    }
+    app.viewer.disk = app.viewer.text.clone()
+    app.viewer.joining = false
+    // The list shows its size.
+    for i in 0..app.entries.len() {
+        if !app.entries[i].is_link && std.path.join(app.cwd, app.entries[i].name) == app.viewer.path {
+            app.entries[i].len = app.viewer.text.len()
+        }
+    }
+    app.say(.Saved(name))
+    true
+}
+
+fn stop_edit(mut app: App) {
+    app.viewer.end_edit()
+    app.mode = .Viewer
+}
+
+/// Leaves the editor if nothing would be lost. Otherwise asks, and answers false.
+fn may_leave(mut app: App) -> bool {
+    if app.mode is .Leave { return false }
+    if !(app.mode is .Edit) { return true }
+    app.hush()
+    if app.viewer.is_dirty() {
+        app.mode = .Leave
+        return false
+    }
+    stop_edit(mut app)
+    true
+}
+
+fn leave_key(mut app: App, code: u32, mods: u8) -> tui.Action needs { std.sys.Fs, Owners } {
+    // Never `.None`: for Ctrl-C that means quitting, and the changes would be lost.
+    if mods & (terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SUPER) != 0 { return .Redraw }
+    if code == 's' || code == terminal.KEY_ENTER {
+        if save(mut app) { stop_edit(mut app) } else { app.mode = .Edit }
+    } else if code == 'd' {
+        stop_edit(mut app)
+    } else if code == terminal.KEY_ESCAPE {
+        app.mode = .Edit
+    }
+    .Redraw
+}
+
+/// Whether `code` is a character to type, rather than a key like an arrow.
+priv fn is_typed(code: u32) -> bool {
+    code >= 32 && !(code >= 127 && code <= 0x9F) && !(code >= 0xD800 && code <= 0xF8FF) && code <= 0x10FFFF
+}
+
+fn edit_key(mut app: App, code: u32, mods: u8) -> tui.Action needs { std.sys.Fs, Clipboard, Owners } {
+    let ctrl = mods & terminal.MOD_CTRL != 0
+    let shift = mods & terminal.MOD_SHIFT != 0
+    if mods & (terminal.MOD_ALT | terminal.MOD_SUPER) != 0 { return .Redraw }
+    let fits = true
+    app.hush()
+    if ctrl && is_typed(code) {
+        let letter = if code >= 'A' && code <= 'Z' { code + 32 } else { code }
+        if letter == 's' {
+            let _ = save(mut app)
+        } else if letter == 'z' && !shift {
+            app.viewer.undo_last()
+        } else if letter == 'y' || letter == 'z' {
+            app.viewer.redo_last()
+        } else if letter == 'c' {
+            let _ = copy_text(mut app)
+        } else if letter == 'x' {
+            if copy_text(mut app) { app.viewer.erase_copied() }
+        } else if letter == 'v' {
+            app.say(.PasteHint)
+        } else if letter == 'a' {
+            app.viewer.select_all()
+        }
+    } else if is_typed(code) {
+        fits = app.viewer.insert(std.text.from_scalar(code))
+    } else if code == terminal.KEY_ENTER {
+        fits = app.viewer.new_line()
+    } else if code == terminal.KEY_TAB && !shift {
+        fits = app.viewer.insert("\t")
+    } else if code == terminal.KEY_BACKSPACE {
+        app.viewer.erase(false)
+    } else if code == terminal.KEY_DELETE {
+        app.viewer.erase(true)
+    } else if code == terminal.KEY_ESCAPE {
+        let _ = may_leave(mut app)
+    } else {
+        let _ = app.viewer.move_key(code, shift, ctrl)
+    }
+    if !fits { app.complain(.TextFull) }
+    .Redraw
+}
+
+fn viewer_key(mut app: App, code: u32, mods: u8) -> tui.Action needs { std.sys.Fs, Clipboard, Owners } {
     let ctrl = mods & terminal.MOD_CTRL != 0
     let shift = mods & terminal.MOD_SHIFT != 0
     if mods & (terminal.MOD_ALT | terminal.MOD_SUPER) != 0 { return .None }
     // Here Ctrl-C copies, as it would anywhere else, instead of quitting.
     if code == 'c' || code == 'y' || (ctrl && code == 'C') {
-        copy_text(mut app)
+        let _ = copy_text(mut app)
+        return .Redraw
+    }
+    if code == 'e' && !ctrl {
+        start_edit(mut app)
         return .Redraw
     }
     if code == terminal.KEY_ESCAPE || code == terminal.KEY_TAB {
@@ -224,13 +371,19 @@ fn viewer_key(mut app: App, code: u32, mods: u8) -> tui.Action needs { Clipboard
 }
 
 /// Presses, drags and the wheel. Clicks on the list and the breadcrumb arrive as `Msg` instead.
-fn mouse(mut app: App, kind: u8, button: u8, col: u64, row: u64) -> tui.Action {
-    if app.mode is .Prompt { return .None }
+fn mouse(mut app: App, kind: u8, button: u8, col: u64, row: u64, mods: u8) -> tui.Action {
+    if app.mode is .Prompt | .Leave { return .None }
     let wheel = kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN
     let down = kind == terminal.MOUSE_SCROLL_DOWN
     let over = match app.viewer_x {
         .Some(x) => col >= x,
         .None => false,
+    }
+    let sideways = kind == terminal.MOUSE_SCROLL_LEFT || kind == terminal.MOUSE_SCROLL_RIGHT
+    // Shift turns a plain wheel sideways.
+    if over && (sideways || (wheel && mods & terminal.MOD_SHIFT != 0)) {
+        app.viewer.scroll_sideways(down || kind == terminal.MOUSE_SCROLL_RIGHT, 4)
+        return .Redraw
     }
     if over && wheel {
         app.viewer.scroll(down, 3)
@@ -239,7 +392,7 @@ fn mouse(mut app: App, kind: u8, button: u8, col: u64, row: u64) -> tui.Action {
     // The row above the text is the viewer's title.
     if over && kind == terminal.MOUSE_PRESS && button == 0 && row + 1 >= app.viewer.y && row < app.viewer.y + app.viewer.h {
         if row >= app.viewer.y { app.viewer.press(col, row) }
-        app.mode = .Viewer
+        if !(app.mode is .Edit) { app.mode = .Viewer }
         return .Redraw
     }
     if app.viewer.dragging && kind == terminal.MOUSE_DRAG {
@@ -329,6 +482,12 @@ fn accept_name(mut app: App) -> () needs { std.sys.Fs } {
 
 /// Handles a click.
 pub fn update(mut app: App, msg: Msg) -> tui.Action needs { std.sys.Fs } {
+    if msg is .Cancel {
+        app.mode = if app.mode is .Leave { .Edit } else { .List }
+        app.hush()
+        return .Redraw
+    }
+    if !may_leave(mut app) { return .Redraw }
     match msg {
         .Crumb(i) => open_crumb(mut app, i)
         .Row(i) => {
@@ -338,10 +497,7 @@ pub fn update(mut app: App, msg: Msg) -> tui.Action needs { std.sys.Fs } {
             app.settle()
             if again { open_selected(mut app) }
         }
-        .Cancel => {
-            app.mode = .List
-            app.hush()
-        }
+        .Cancel => {}
     }
     .Redraw
 }
@@ -421,7 +577,7 @@ fn crumb_key(mut app: App, code: u32) -> tui.Action needs { std.sys.Fs } {
 }
 
 /// Handles everything that isn't a click. `rx` holds the bytes a paste points into.
-pub fn on_event(mut app: App, ev: terminal.Event, rx: [u8]) -> tui.Action needs { std.sys.Fs, Clipboard } {
+pub fn on_event(mut app: App, ev: terminal.Event, rx: [u8]) -> tui.Action needs { std.sys.Fs, Clipboard, Owners } {
     match ev {
         .Key { code, mods, kind, .. } => {
             if kind == terminal.KEY_RELEASE { return .None }
@@ -438,15 +594,22 @@ pub fn on_event(mut app: App, ev: terminal.Event, rx: [u8]) -> tui.Action needs 
                 }
                 return .Redraw
             }
+            if app.mode is .Edit { return edit_key(mut app, code, mods) }
+            if app.mode is .Leave { return leave_key(mut app, code, mods) }
             if app.mode is .Viewer { return viewer_key(mut app, code, mods) }
             if mods & (terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SUPER) != 0 { return .None }
             if app.mode is .Crumbs { crumb_key(mut app, code) } else { list_key(mut app, code) }
         }
-        .Mouse { kind, button, col, row, .. } => mouse(mut app, kind, button, col.to_u64(), row.to_u64())
+        .Mouse { kind, button, col, row, mods, .. } => mouse(mut app, kind, button, col.to_u64(), row.to_u64(), mods)
         .Paste { span } => {
-            if !(app.mode is .Prompt) { return .None }
+            if !(app.mode is .Prompt | .Edit) { return .None }
             let from = span.off.to_u64()
             let text = std.text.from_utf8_slice(rx[from..from + span.len.to_u64()]) ?? ""
+            if app.mode is .Edit {
+                app.hush()
+                if !app.viewer.insert_pasted(text) { app.complain(.TextFull) }
+                return .Redraw
+            }
             let _ = app.input.paste(text)
             .Redraw
         }

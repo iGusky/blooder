@@ -84,7 +84,7 @@ fn draw_row(app: App, i: u64, mut v: tui.View<Msg>) {
 }
 
 /// Draws the open file in the `cols` columns from `x`, and notes where its text went.
-fn draw_viewer(mut d: Viewer, focused: bool, x: u64, cols: u64, rows: u64, mut v: tui.View<Msg>) {
+fn draw_viewer(mut d: Viewer, tag: str, focused: bool, x: u64, cols: u64, rows: u64, mut v: tui.View<Msg>) {
     let th = v.theme()
     let digits = "${d.line_count()}".len()
     d.x = x + digits + 2
@@ -98,6 +98,7 @@ fn draw_viewer(mut d: Viewer, focused: bool, x: u64, cols: u64, rows: u64, mut v
         let title = if focused { th.accent.foreground } else { th.quiet.foreground }
         v.row(width: .Fill, height: .fixed(1), padding: .x(1), gap: 1, background: th.raised) { v =>
             v.text_untrusted(d.name, width: .Fill, foreground: title, bold: focused)
+            if !tag.is_empty() { v.text(tag, foreground: th.accent.foreground) }
             v.text("${line + 1}/${d.line_count()}", foreground: th.quiet.foreground)
         }
         for i in d.top..std.num.min<u64>(d.top + d.h, d.line_count()) {
@@ -149,6 +150,18 @@ fn draw_prompt(mut app: App, mut v: tui.View<Msg>) {
     v.on_backdrop_click(.Cancel)
 }
 
+/// Asks what to do with the unsaved changes.
+fn draw_leave(app: App, mut v: tui.View<Msg>) {
+    let th = v.theme()
+    let cols = v.width()
+    let w: u16 = if cols < 50 { cols } else { 50 }
+    tui.kit.modal(mut v, "leave", app.lang.text(.LeaveTitle), .{ width: .fixed(w), backdrop: true, trap_focus: true }) { mut v =>
+        v.text_untrusted(app.viewer.name, width: .Fill, foreground: th.text.foreground)
+        v.text(app.lang.text(.LeaveHint), foreground: th.quiet.foreground)
+    }
+    v.on_backdrop_click(.Cancel)
+}
+
 /// Draws one frame. It takes `app` by `mut` to note how many rows fit.
 pub fn draw(mut app: App, mut v: tui.View<Msg>) {
     let th = v.theme()
@@ -160,11 +173,11 @@ pub fn draw(mut app: App, mut v: tui.View<Msg>) {
     // Side by side when both fit; otherwise whichever has the keyboard takes the screen.
     let open = app.viewer.is_open()
     let both = open && cols >= 70
-    let show_list = both || !(app.mode is .Viewer)
+    let focused = app.mode is .Viewer | .Edit | .Leave
+    let show_list = both || !focused
     let list_cols = if both { cols * 2 / 5 } else { cols }
     let x = if both { list_cols + 1 } else { 0 }
     let show_viewer = open && (both || !show_list)
-    let focused = app.mode is .Viewer
     app.viewer_x = if show_viewer { .Some(x) } else { .None }
     v.col(width: .Fill, height: .Fill, background: th.base) { mut v =>
         draw_crumbs(app, mut v)
@@ -174,7 +187,14 @@ pub fn draw(mut app: App, mut v: tui.View<Msg>) {
                 v.col(width: .fixed(list_cols.to_u16()), height: .Fill, clip: true) { mut v => draw_list(app, mut v) }
             }
             if both { v.divider(foreground: th.border, axis: .Vertical) }
-            if show_viewer { draw_viewer(mut app.viewer, focused, x, cols - x, app.view_rows, mut v) }
+            let tag = if app.viewer.is_dirty() {
+                app.lang.text(.UnsavedTag)
+            } else if app.viewer.editing {
+                app.lang.text(.EditingTag)
+            } else {
+                ""
+            }
+            if show_viewer { draw_viewer(mut app.viewer, tag, focused, x, cols - x, app.view_rows, mut v) }
         }
         v.divider(foreground: th.border)
         let status = if app.note.is_empty() || app.mode is .Prompt {
@@ -190,6 +210,8 @@ pub fn draw(mut app: App, mut v: tui.View<Msg>) {
             .HintsPath
         } else if app.mode is .Viewer {
             .HintsViewer
+        } else if app.mode is .Edit | .Leave {
+            .HintsEditor
         } else if cols < 116 {
             .HintsList
         } else {
@@ -200,4 +222,5 @@ pub fn draw(mut app: App, mut v: tui.View<Msg>) {
         }
     }
     if app.mode is .Prompt { draw_prompt(mut app, mut v) }
+    if app.mode is .Leave { draw_leave(app, mut v) }
 }

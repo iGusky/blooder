@@ -1,0 +1,171 @@
+/// Changing the text of an open `Viewer`: typing, deleting, undo and redo.
+///
+/// Editing goes from `begin_edit` to `end_edit`. In between, `disk` holds what the file has, and
+/// `starts` counts the empty line after a final line break, so the cursor can go there.
+namespace blooder
+
+/// One change: at byte `at`, `old` became `new`.
+pub struct Change {
+    at: u64
+    old: str
+    new: str
+}
+
+/// Puts the cursor at a line and column, or the nearest place there is.
+fn Viewer.place(mut d: Viewer, line: u64, col: u64) {
+    let to = std.num.min<u64>(line, d.line_count() - 1)
+    d.put(d.at_col(to, col))
+}
+
+/// The same view with `text` instead, and nothing selected or to undo.
+fn Viewer.renew(mut d: Viewer, move text: str, editing: bool) {
+    let line = d.line_of(d.cursor)
+    let col = d.col_of(d.cursor)
+    let path = d.path.clone()
+    let next = Viewer.of_text(path, text)
+    next.top = d.top
+    next.left = d.left
+    next.x = d.x
+    next.y = d.y
+    next.w = d.w
+    next.h = d.h
+    if editing {
+        next.editing = true
+        next.disk = next.text.clone()
+        if next.text.ends_with("\n") { next.starts.push(next.text.len()) }
+    }
+    next.clamp()
+    next.place(line, col)
+    d = next
+}
+
+/// Starts editing `text`, which is what the file has now.
+pub fn Viewer.begin_edit(mut d: Viewer, move text: str) { d.renew(text, true) }
+
+/// Stops editing. Whatever wasn't saved is gone.
+pub fn Viewer.end_edit(mut d: Viewer) {
+    let text = d.disk.clone()
+    d.renew(text, false)
+}
+
+/// Whether there is something to save.
+pub fn Viewer.is_dirty(d: Viewer) -> bool { d.editing && d.text != d.disk }
+
+/// Replaces the bytes from `a` to `b`, leaving the cursor after the new text.
+fn Viewer.splice(mut d: Viewer, a: u64, b: u64, new: str) {
+    let text = ""
+    std.text.reserve(mut text, d.text.len() - (b - a) + new.len())
+    text.push(d.text[0..a])
+    text.push(new)
+    text.push(d.text[b..d.text.len()])
+
+    let first = d.line_of(a)
+    let starts: Vec<u64> = []
+    for i in 0..first + 1 { starts.push(d.starts[i]) }
+    let bytes: [u8] = new
+    for i in 0..bytes.len() {
+        if bytes[i] == '\n' { starts.push(a + i + 1) }
+    }
+    for i in first + 1..d.starts.len() {
+        if d.starts[i] > b { starts.push(d.starts[i] - b + a + new.len()) }
+    }
+    d.text = text
+    d.starts = starts
+    d.anchor = .None
+    d.put(a + new.len())
+}
+
+/// Whether typing `new` at `a` continues the word of the last change, to undo them together.
+priv fn continues(last: Change, a: u64, new: str) -> bool {
+    if !last.old.is_empty() || last.new.is_empty() || last.at + last.new.len() != a { return false }
+    if new.contains("\n") || last.new.ends_with("\n") { return false }
+    !(last.new.ends_with(" ") && new != " ")
+}
+
+/// Makes a change that can be undone, answering false if the text would be too big.
+fn Viewer.change(mut d: Viewer, a: u64, b: u64, new: str) -> bool {
+    if a == b && new.is_empty() { return true }
+    if d.text.len() - (b - a) + new.len() > MAX_TEXT { return false }
+    let old = d.text[a..b].clone()
+    let joined = false
+    if d.joining && d.undo.len() > 0 {
+        let k = d.undo.len() - 1
+        if a == b && continues(d.undo[k], a, new) {
+            d.undo[k].new.push(new)
+            joined = true
+        } else if new.is_empty() && d.undo[k].new.is_empty() && d.undo[k].at == b {
+            // Backspace again, just before what it deleted last.
+            let all = old.clone()
+            all.push(d.undo[k].old)
+            d.undo[k].old = all
+            d.undo[k].at = a
+            joined = true
+        }
+    }
+    if !joined { d.undo.push(Change { at: a, old, new: new.clone() }) }
+    d.redo.clear()
+    d.splice(a, b, new)
+    d.joining = true
+    true
+}
+
+/// Types `new` at the cursor, in place of the selection.
+pub fn Viewer.insert(mut d: Viewer, new: str) -> bool {
+    let (a, b) = d.selection() ?? (d.cursor, d.cursor)
+    d.change(a, b, new)
+}
+
+/// The line break this file uses.
+fn Viewer.line_break(d: Viewer) -> str {
+    let at = d.text.find("\n") ?? 0
+    if at > 0 && d.text.byte(at - 1) == '\r' { "\r\n" } else { "\n" }
+}
+
+pub fn Viewer.new_line(mut d: Viewer) -> bool {
+    let br = d.line_break()
+    d.insert(br)
+}
+
+/// Inserts pasted text with the file's own line breaks. Terminals send them as `\r`.
+pub fn Viewer.insert_pasted(mut d: Viewer, raw: str) -> bool {
+    // A zero byte would make the file count as binary, and it couldn't be opened again.
+    let text = raw.replace("\0", "").replace("\r\n", "\n").replace("\r", "\n").replace("\n", d.line_break())
+    if text.is_empty() { return true }
+    d.joining = false
+    let fits = d.insert(text)
+    d.joining = false
+    fits
+}
+
+/// Deletes the selection, or else the character before the cursor or after it.
+pub fn Viewer.erase(mut d: Viewer, forward: bool) {
+    let at = d.cursor
+    let (a, b) = d.selection() ?? if forward { (at, d.right_of(at)) } else { (d.left_of(at), at) }
+    let _ = d.change(a, b, "")
+}
+
+/// Deletes the selection, or else the cursor's whole line: what `to_copy` gives.
+pub fn Viewer.erase_copied(mut d: Viewer) {
+    let line = d.line_of(d.cursor)
+    let next = if line + 1 < d.line_count() { d.starts[line + 1] } else { d.text.len() }
+    let (a, b) = d.selection() ?? (d.starts[line], next)
+    d.joining = false
+    let _ = d.change(a, b, "")
+    d.joining = false
+}
+
+pub fn Viewer.undo_last(mut d: Viewer) {
+    if (try d.undo.pop()) is .Ok(c) {
+        d.splice(c.at, c.at + c.new.len(), c.old)
+        d.redo.push(c)
+    }
+    d.joining = false
+}
+
+pub fn Viewer.redo_last(mut d: Viewer) {
+    if (try d.redo.pop()) is .Ok(c) {
+        d.splice(c.at, c.at + c.old.len(), c.new)
+        d.undo.push(c)
+    }
+    d.joining = false
+}
