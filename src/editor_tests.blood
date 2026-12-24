@@ -1,0 +1,203 @@
+namespace blooder
+
+priv fn ctrl(mut app: App, code: u32) -> () needs { std.sys.Fs, Clipboard, Owners } {
+    press_with(mut app, code, terminal.MOD_CTRL)
+}
+
+priv fn paste_text(mut app: App, text: str) -> () needs { std.sys.Fs, Clipboard, Owners } {
+    let _ = on_event(mut app, .Paste { span: std.bytes.Span { off: 0, len: text.len().to_u32() } }, text)
+}
+
+/// Opens the only file of `/`, which has `text`, and starts editing it.
+priv fn editing(text: str) -> App needs { std.sys.Fs, Clipboard, Owners } fails { std.sys.IoError } {
+    std.sys.write_text("/t.txt", text)?
+    let app = App.open("/", .En)
+    press(mut app, [terminal.KEY_ENTER, 'e'])
+    app
+}
+
+/// What `starts` should be for the text being edited.
+priv fn lines_ok(d: Viewer) -> bool {
+    let want: Vec<u64> = [0]
+    for i in 0..d.text.len() {
+        if d.text.byte(i) == '\n' { want.push(i + 1) }
+    }
+    d.starts == want
+}
+
+test "typing, saving and leaving" {
+    provide { std.sys.MemFs, Clipboard.InFile, Owners.Mine } {
+        let app = editing("uno\n")?
+        assert app.mode == .Edit && !app.viewer.is_dirty()
+        press(mut app, ['q', 'e', 0xF1, terminal.KEY_ENTER, terminal.KEY_TAB])
+        assert app.viewer.text == "qeñ\n\tuno\n" && app.viewer.is_dirty()
+        assert std.sys.Fs.read_text("/t.txt")? == "uno\n"
+        ctrl(mut app, 's')
+        assert std.sys.Fs.read_text("/t.txt")? == "qeñ\n\tuno\n"
+        assert !app.viewer.is_dirty() && !app.note_bad && app.entries[0].len == 10
+        // Only the file is there: no copy was left behind.
+        assert std.sys.Fs.list("/")?.len() == 1
+        press(mut app, [terminal.KEY_ESCAPE])
+        assert app.mode == .Viewer && app.viewer.line_count() == 2
+        // Back to being read-only.
+        press(mut app, ['z', terminal.KEY_BACKSPACE])
+        assert app.viewer.text == "qeñ\n\tuno\n"
+    }
+}
+
+test "the cursor reaches the empty last line" {
+    provide { std.sys.MemFs, Clipboard.InFile, Owners.Mine } {
+        let app = editing("a\n")?
+        let ui = tui.TestApp.new<Msg>(80, 12)
+        ui.draw { mut v => draw(mut app, mut v) }
+        ctrl(mut app, terminal.KEY_END)
+        press(mut app, ['b', terminal.KEY_ENTER, 'c'])
+        assert app.viewer.text == "a\nb\nc" && lines_ok(app.viewer)
+        ui.draw { mut v => draw(mut app, mut v) }
+        assert ui.row(2).contains("unsaved") && ui.row(5).contains("3 c") && ui.row(11).contains("Ctrl+S save")
+    }
+}
+
+test "unsaved changes are never dropped without asking" {
+    provide { std.sys.MemFs, Clipboard.InFile, Owners.Mine } {
+        let app = editing("uno")?
+        std.sys.write_text("/z.txt", "otro")?
+        press(mut app, ['x'])
+        // Neither clicks nor Ctrl-C get around the question.
+        let clicks: Vec<Msg> = [.Row(0), .Crumb(0)]
+        for m in clicks {
+            let _ = update(mut app, m)
+            assert app.mode == .Leave && app.viewer.text == "xuno"
+            assert !(on_event(mut app, .Key { code: 'c', mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS }, b"") is .None)
+            assert app.mode == .Leave
+            press(mut app, [terminal.KEY_ESCAPE])
+            assert app.mode == .Edit && app.viewer.is_dirty()
+        }
+        assert !(on_event(mut app, .Key { code: 'c', mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS }, b"") is .None)
+
+        press(mut app, [terminal.KEY_ESCAPE])
+        let ui = tui.TestApp.new<Msg>(80, 14)
+        ui.draw { mut v => draw(mut app, mut v) }
+        assert ui.contains("Unsaved changes") && ui.contains("d discard")
+        press(mut app, ['d'])
+        assert app.mode == .Viewer && app.viewer.text == "uno"
+        assert std.sys.Fs.read_text("/t.txt")? == "uno"
+
+        press(mut app, ['e', 'y', terminal.KEY_ESCAPE, 's'])
+        assert app.mode == .Viewer && std.sys.Fs.read_text("/t.txt")? == "uyno"
+    }
+}
+
+test "a file that changed on disk is not overwritten" {
+    provide { std.sys.MemFs, Clipboard.InFile, Owners.Mine } {
+        let app = editing("uno")?
+        press(mut app, ['x'])
+        // Same length, so only the contents tell.
+        std.sys.write_text("/t.txt", "dos")?
+        ctrl(mut app, 's')
+        assert app.note_bad && app.viewer.is_dirty() && std.sys.Fs.read_text("/t.txt")? == "dos"
+        press(mut app, [terminal.KEY_ESCAPE, 's'])
+        assert app.mode == .Edit && app.viewer.text == "xuno"
+        std.sys.Fs.remove("/t.txt")?
+        ctrl(mut app, 's')
+        assert app.note_bad && !std.sys.Fs.exists("/t.txt")? && app.viewer.text == "xuno"
+    }
+}
+
+test "editing starts from what the disk has now" {
+    provide { std.sys.MemFs, Clipboard.InFile, Owners.Mine } {
+        std.sys.write_text("/t.txt", "viejo")?
+        let app = App.open("/", .En)
+        press(mut app, [terminal.KEY_ENTER, 'G'])
+        std.sys.write_text("/t.txt", "dos")?
+        press(mut app, ['e', '!'])
+        assert app.viewer.text == "dos!"
+    }
+}
+
+test "undo and redo go word by word, and back to saved" {
+    provide { std.sys.MemFs, Clipboard.InFile, Owners.Mine } {
+        let app = editing("")?
+        press(mut app, ['a', 'b', ' ', 'c', 'd'])
+        ctrl(mut app, 'z')
+        assert app.viewer.text == "ab "
+        ctrl(mut app, 'z')
+        assert app.viewer.text == "" && !app.viewer.is_dirty()
+        ctrl(mut app, 'z')
+        ctrl(mut app, 'y')
+        press_with(mut app, 'Z', terminal.MOD_CTRL | terminal.MOD_SHIFT)
+        assert app.viewer.text == "ab cd"
+        press(mut app, [terminal.KEY_BACKSPACE, terminal.KEY_BACKSPACE, terminal.KEY_BACKSPACE])
+        assert app.viewer.text == "ab"
+        ctrl(mut app, 'z')
+        assert app.viewer.text == "ab cd" && app.viewer.cursor == 5
+        // A new change forgets what was undone.
+        press(mut app, ['!'])
+        ctrl(mut app, 'y')
+        assert app.viewer.text == "ab cd!"
+    }
+}
+
+test "cutting and pasting" {
+    provide { std.sys.MemFs, Clipboard.InFile, Owners.Mine } {
+        let app = editing("uno\r\ndos\r\ntres")?
+        ctrl(mut app, 'x')
+        assert app.viewer.text == "dos\r\ntres" && std.sys.Fs.read_text("/portapapeles")? == "uno"
+        press_with(mut app, terminal.KEY_END, terminal.MOD_SHIFT)
+        // Line breaks become the file's own.
+        paste_text(mut app, "a\rb\nc\r\nd\t")
+        assert app.viewer.text == "a\r\nb\r\nc\r\nd\t\r\ntres" && lines_ok(app.viewer)
+        ctrl(mut app, 'z')
+        assert app.viewer.text == "dos\r\ntres"
+        press(mut app, [terminal.KEY_END, terminal.KEY_ENTER, terminal.KEY_BACKSPACE, terminal.KEY_DELETE])
+        assert app.viewer.text == "dostres"
+    }
+}
+
+test "any run of changes can be undone and redone" (seed: u64) {
+    let d = Viewer.of_text("/x", "")
+    d.begin_edit("añ\nb\r\n\n中x\n")
+    let before = d.text.clone()
+    let r = seed * 7919 + 13
+    for _ in 0..200 {
+        r = (r * 1103515245 + 12345) % 2147483648
+        let pick = r / 65536 % 9
+        if pick == 0 { let _ = d.new_line() }
+        if pick == 1 { let _ = d.insert("ñ") }
+        if pick == 2 { let _ = d.insert_pasted("x\ny\n") }
+        if pick == 3 { d.erase(false) }
+        if pick == 4 { d.erase(true) }
+        if pick == 5 { d.erase_copied() }
+        if pick == 6 { let _ = d.move_key(terminal.KEY_UP, r % 2 == 0, false) }
+        if pick == 7 { let _ = d.move_key(terminal.KEY_LEFT, r % 2 == 0, false) }
+        if pick == 8 { let _ = d.move_key(terminal.KEY_DOWN, r % 2 == 0, false) }
+        assert lines_ok(d) && d.text.is_char_boundary(d.cursor)
+    }
+    let after = d.text.clone()
+    while d.undo.len() > 0 { d.undo_last() }
+    assert d.text == before && lines_ok(d) && !d.is_dirty()
+    while d.redo.len() > 0 { d.redo_last() }
+    assert d.text == after && lines_ok(d)
+}
+
+test "on a real disk, saving keeps links and permissions, and refuses hard links" {
+    provide { std.sys.Host, std.os.Libc, Owners.Live } {
+        let t = std.test.TempDir.with_prefix("editor")?
+        defer std.test.TempDir.close_quiet(move t)
+        std.sys.Fs.close(std.sys.Fs.open_mode_os(std.path.OsPath.from_str(t.join("f")), .CreateNew, 0o700)?)?
+        std.sys.write_text(t.join("f"), "uno")?
+        std.sys.Fs.symlink("f", t.join("link"))?
+        assert can_save(t.join("link"))?
+        assert save_text(t.join("link"), "dos", "uno")? is .Done
+        assert std.sys.Fs.read_link(t.join("link"))? == "f"
+        assert std.sys.Fs.read_text(t.join("f"))? == "dos"
+        assert std.sys.Fs.stat(t.join("f"))?.mode & 0o777 == 0o700
+        assert save_text(t.join("f"), "tres", "uno")? is .Changed
+
+        std.sys.Fs.link_os(std.path.OsPath.from_str(t.join("f")), std.path.OsPath.from_str(t.join("otro")))?
+        assert !can_save(t.join("f"))?
+        assert save_text(t.join("f"), "tres", "dos")? is .Shared
+        assert std.sys.Fs.read_text(t.join("f"))? == "dos"
+        assert std.sys.Fs.list(t.path())?.len() == 3
+    }
+}

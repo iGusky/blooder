@@ -1,4 +1,5 @@
-/// A read-only view of one text file: a cursor, a selection and a scroll position.
+/// A view of one text file: a cursor, a selection and a scroll position. `src/editor.blood` changes
+/// its text.
 namespace blooder
 
 /// Bigger files are refused rather than freezing the screen.
@@ -23,6 +24,14 @@ pub struct Viewer {
     /// Whether plain arrows extend the selection (`v`).
     marking: bool = false
     dragging: bool = false
+    /// Between `begin_edit` and `end_edit`. The fields below only matter then.
+    editing: bool = false
+    /// What the file has on disk, as far as we know.
+    disk: str = ""
+    undo: Vec<Change> = []
+    redo: Vec<Change> = []
+    /// Whether the next key can join the last change. Moving the cursor ends it.
+    joining: bool = false
     /// Where the text sits on screen, as of the last frame.
     x: u64 = 0
     y: u64 = 0
@@ -170,6 +179,22 @@ pub fn Viewer.scroll(mut d: Viewer, down: bool, n: u64) {
     d.clamp()
 }
 
+/// Scrolls sideways without moving the cursor, as far as the end of the longest line on screen.
+pub fn Viewer.scroll_sideways(mut d: Viewer, right: bool, n: u64) {
+    if !right {
+        d.left -= std.num.min<u64>(n, d.left)
+        return
+    }
+    let widest: u64 = 0
+    for i in d.top..std.num.min<u64>(d.top + d.h, d.line_count()) {
+        widest = std.num.max<u64>(widest, d.col_of(d.line_end(i)))
+    }
+    // One more cell, for the cursor after the last character.
+    let last = if widest + 1 > d.w { widest + 1 - d.w } else { 0 }
+    // Already further than that, after scrolling down to shorter lines: stay.
+    d.left = std.num.max<u64>(d.left, std.num.min<u64>(d.left + n, last))
+}
+
 fn Viewer.clamp(mut d: Viewer) {
     let n = d.line_count()
     let last = if n > d.h { n - d.h } else { 0 }
@@ -178,6 +203,7 @@ fn Viewer.clamp(mut d: Viewer) {
 
 /// Starts or drops the selection before the cursor moves.
 fn Viewer.hold(mut d: Viewer, extend: bool) {
+    d.joining = false
     if !(extend || d.marking) {
         d.anchor = .None
     } else if d.anchor is .None {
@@ -228,6 +254,7 @@ fn Viewer.right_of(d: Viewer, at: u64) -> u64 {
 
 /// Selects the whole file.
 pub fn Viewer.select_all(mut d: Viewer) {
+    d.joining = false
     d.marking = false
     d.anchor = .Some(0)
     d.cursor = d.text.len()
@@ -283,6 +310,7 @@ priv fn Viewer.under(d: Viewer, col: u64, row: u64) -> u64 {
 
 pub fn Viewer.press(mut d: Viewer, col: u64, row: u64) {
     let at = d.under(col, row)
+    d.joining = false
     d.marking = false
     d.dragging = true
     d.put(at)
@@ -293,6 +321,8 @@ pub fn Viewer.press(mut d: Viewer, col: u64, row: u64) {
 pub fn Viewer.drag(mut d: Viewer, col: u64, row: u64) {
     if row < d.y { d.scroll(false, 1) }
     if row >= d.y + d.h { d.scroll(true, 1) }
+    if col < d.x { d.scroll_sideways(false, 1) }
+    if col >= d.x + d.w { d.scroll_sideways(true, 1) }
     d.put(d.under(col, row))
 }
 

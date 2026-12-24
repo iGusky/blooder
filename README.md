@@ -11,12 +11,13 @@ A file explorer for the terminal, written in [Blood](https://github.com/anomalyc
                                 │  3 - call home
 ────────────────────────────────────────────────────────────────────────────────
  3 items
- Esc files · c copy · Shift+arrows or v select · a select all · q close
+ Esc files · e edit · c copy · Shift+arrows or v select · a all · q close
 ```
 
 - **Clickable path bar.** Jump to any directory above you with the mouse or the keyboard.
-- **Copy, cut and paste** files and whole directories. Nothing is ever overwritten: a taken name becomes `notes (copy).txt`.
-- **Text viewer** beside the list, with selection and copy to the clipboard. It is read-only, and keeps its place while you browse.
+- **Copy, cut and paste** files and whole directories. They never overwrite anything: a taken name becomes `notes (copy).txt`.
+- **Text viewer** beside the list, with selection and copy to the clipboard. It keeps its place while you browse.
+- **Text editor** with undo, one key away (`e`) so that reading a file never changes it by accident. It won't save over changes another program made, and asks before dropping yours.
 - **In your language:** English and Spanish so far. [Adding one](docs/TRANSLATING.md) takes a single file.
 
 > blooder is young, and so is Blood, which is pre-alpha. It has been tested on Linux only.
@@ -70,16 +71,29 @@ blooder DIR     # start in DIR
 | `Shift`+arrows, `v`, or drag the mouse | Select |
 | `a` | Select everything |
 | `c` or `Ctrl+C` | Copy the selection, or the current line |
+| `e` | Edit |
 | `Esc` | Back to the list, leaving the file open |
 | `q` | Close the viewer |
 
 `h` `j` `k` `l` also move, in both.
 
+In the viewer and the editor, the wheel scrolls the text. For long lines, scroll sideways with a touchpad or a tilting wheel, or with `Shift`+wheel if your terminal passes it on.
+
+| In the editor | |
+|---|---|
+| Arrows, `PgUp` `PgDn` `Home` `End`, `Ctrl+Home` `Ctrl+End` | Move; with `Shift`, select |
+| `Ctrl+S` | Save |
+| `Ctrl+Z` / `Ctrl+Y` | Undo / redo |
+| `Ctrl+A` | Select everything |
+| `Ctrl+C` / `Ctrl+X` | Copy / cut the selection, or the current line |
+| Your terminal's paste key, usually `Ctrl+Shift+V` | Paste |
+| `Esc` | Stop editing |
+
 **Clipboard.** blooder uses `wl-copy` on Wayland and `xclip` on X11. Without them, it asks the terminal to do it (OSC 52), which also works over ssh in terminals that support it.
 
 **Language.** blooder follows `LC_ALL`, `LC_MESSAGES`, `LANG` and `LANGUAGE`, and falls back to English. To try another one: `LC_ALL=es_ES.UTF-8 blooder`.
 
-**Limits.** The viewer opens UTF-8 text up to 16 MB. There is no delete or rename yet.
+**Limits.** The viewer and the editor open UTF-8 text up to 16 MB. The editor refuses files with several hard links, or with another owner or group, because saving would change that. Access control lists and extended attributes may not survive a save. There is no search yet. There is no delete or rename yet.
 
 ## Contribute
 

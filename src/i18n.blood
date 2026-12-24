@@ -44,9 +44,12 @@ pub enum Text {
     /// Path bar (the breadcrumb at the top). At most 78 cells. ←→ choose a directory of the path,
     /// Enter goes there, Esc returns to the list, q quits.
     HintsPath
-    /// Text viewer. At most 78 cells. Esc returns to the file list, c copies, Shift+arrows or v
+    /// Text viewer. At most 78 cells. Esc returns to the file list, e edits, c copies, Shift+arrows or v
     /// select text, a selects everything, q closes the viewer (not the program).
     HintsViewer
+    /// Text editor. At most 78 cells. Esc stops editing, Ctrl+S saves, Ctrl+Z undoes, Ctrl+Y does it
+    /// again, Ctrl+X cuts.
+    HintsEditor
 
     // --- The "new file" / "new folder" dialog, 46 cells wide inside ---
     /// Dialog title.
@@ -99,6 +102,27 @@ pub enum Text {
     /// This file isn't UTF-8 text: a program, a picture, or an old encoding.
     NotText(str)
 
+    // --- Editing text ---
+    /// Small tag at the right of the file's title while editing, with nothing to save. One short word.
+    EditingTag
+    /// The same tag when there are changes to save. One short word.
+    UnsavedTag
+    /// Title of the dialog that asks what to do with the changes. At most 46 cells. The file's name
+    /// goes under it.
+    LeaveTitle
+    /// Last row of that dialog, at most 46 cells: s saves, d discards the changes, Esc keeps editing.
+    LeaveHint
+    /// Status line: the file was saved.
+    Saved(str)
+    /// Status line: another program changed the file since it was opened, so it was NOT saved. Suggest
+    /// copying the text before discarding it.
+    ChangedOnDisk(str)
+    /// Status line: that change was refused because the text would go over the limit, 16 MB.
+    TextFull
+    /// Status line: the user pressed Ctrl+V, which blooder can't do: pasting is up to the terminal,
+    /// nearly always with Ctrl+Shift+V.
+    PasteHint
+
     // --- Failures. Status line, except for the reasons that complete them ---
     /// A file or directory (`what`) couldn't be opened. `why` is one of the reasons below.
     CantOpen { what: str, why: str }
@@ -106,6 +130,10 @@ pub enum Text {
     CantPaste { what: str, why: str }
     /// Making the file or folder `what` failed. `why` is one of the reasons below.
     CantCreate { what: str, why: str }
+    /// The file `what` can't be edited. `why` is one of the reasons below.
+    CantEdit { what: str, why: str }
+    /// Saving the file `what` failed. `why` is one of the reasons below.
+    CantSave { what: str, why: str }
     /// Reason: there is nothing at that path.
     WhyNotFound
     /// Reason: the system denies access.
@@ -116,6 +144,9 @@ pub enum Text {
     WhyNotDir
     /// Reason: it is, or contains, something that can't be copied, like a socket.
     WhyCantCopy
+    /// Reason: saving would take the file from its owner or group, or separate it from its other names
+    /// (hard links).
+    WhyShared
     /// Reason: the disk is full.
     WhyNoSpace
     /// Reason: the disk only allows reading.

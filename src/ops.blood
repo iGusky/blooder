@@ -1,4 +1,4 @@
-/// File system operations. None of them ever overwrites an existing entry.
+/// File system operations. None of them overwrites an existing entry, except `save_text`.
 namespace blooder
 
 /// One row of the listing. `is_dir` is also true for a symbolic link to a directory.
@@ -175,4 +175,105 @@ pub fn paste(from: str, dir: str, cut: bool, word: str) -> Pasted needs { std.sy
         e => fail e
     }
     .Done(target)
+}
+
+/// What preparing to replace a file gave.
+pub enum Staged {
+    /// A copy of the file, with its permissions, at this path beside it.
+    At(str)
+    /// Replacing it would change its owner or cut a hard link. Nothing was left behind.
+    Shared
+}
+
+/// Copies the file `real` beside itself, under a name nobody uses.
+priv fn stage(real: str) -> Staged needs { std.sys.Fs, Owners } fails { std.sys.IoError } {
+    let dir = std.path.parent(real) ?? "/"
+    for n in 0..100u64 {
+        let temp = std.path.join(dir, ".blooder-save-${n}")
+        let made = try {
+            let _ = std.sys.Fs.copy_file_with(real, temp, std.sys.CopyOptions { overwrite: .FailIfExists })?
+            true
+        } catch {
+            std.sys.IoError { kind: .Exists, .. } => false
+            e => fail e
+        }
+        if !made { continue }
+        if Owners.can_replace(real, temp) { return .At(temp) }
+        std.sys.Fs.remove(temp)?
+        return .Shared
+    }
+    fail std.sys.io(.Exists, dir)
+}
+
+/// Whether `path` could be saved, trying everything short of it so nobody types in vain. False
+/// means that replacing the file would change its owner or cut a hard link.
+pub fn can_save(path: str) -> bool needs { std.sys.Fs, Owners } fails { std.sys.IoError } {
+    let real = std.sys.Fs.resolve(path)?
+    // Replacing a file only takes a writable directory, but a read-only file asks to be left alone.
+    std.sys.Fs.close(std.sys.Fs.open(real, .WriteOnly)?)?
+    match stage(real)? {
+        .At(temp) => {
+            std.sys.Fs.remove(temp)?
+            true
+        }
+        .Shared => false
+    }
+}
+
+/// What `save_text` did.
+pub enum Saving {
+    Done
+    /// The file no longer has the expected contents. It was left alone.
+    Changed
+    /// See `Staged.Shared`. It was left alone.
+    Shared
+}
+
+priv fn still_has(real: str, expected: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.stat(real)?.len != expected.len() { return false }
+    let now = std.sys.Fs.read_regular_bounded(real, MAX_TEXT)?
+    now.view_of() == std.bytes.of_str(expected).view_of()
+}
+
+/// Fills the copy and puts it in the file's place, unless the file has changed meanwhile.
+priv fn fill_and_swap(real: str, temp: str, text: str, expected: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(temp, .Truncate)?
+    try {
+        std.sys.Fs.write_all(fd, text)?
+        std.sys.Fs.sync(fd, .Stable)?
+    } catch {
+        e => {
+            std.sys.Fs.close_quiet(move fd)
+            fail e
+        }
+    }
+    std.sys.Fs.close(move fd)?
+    if !still_has(real, expected)? { return false }
+    std.sys.Fs.rename(temp, real)?
+    true
+}
+
+/// Replaces the contents of `path`, only if they are still `expected`. This is the one operation
+/// that replaces a file: at every moment `path` has either all the old text or all the new one.
+/// A symbolic link stays, and the file it leads to is saved.
+pub fn save_text(path: str, text: str, expected: str) -> Saving needs { std.sys.Fs, Owners } fails { std.sys.IoError } {
+    let real = std.sys.Fs.resolve(path)?
+    if !still_has(real, expected)? { return .Changed }
+    let temp = match stage(real)? {
+        .At(t) => t.clone(),
+        .Shared => return .Shared,
+    }
+    let done = try { fill_and_swap(real, temp, text, expected)? } catch {
+        e => {
+            let _ = try std.sys.Fs.remove(temp)
+            fail e
+        }
+    }
+    if !done {
+        std.sys.Fs.remove(temp)?
+        return .Changed
+    }
+    // The new text is in place; this only helps it survive a power cut.
+    let _ = try std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(std.path.parent(real) ?? "/"))
+    .Done
 }
