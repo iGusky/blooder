@@ -1,6 +1,6 @@
 # blooder
 
-A file explorer for the terminal, written in [Blood](https://github.com/anomalyco/blood). The name is *Blood* + *file explorer*.
+A file explorer for the terminal, written in [Blood](https://github.com/anomalyco/blood). The name is *Blood* + *file explorer*. It was born as an experiment in agentic development, using a language designed for agents.
 
 ```
  /  ›  home  ›  ana  ›  projects
@@ -23,7 +23,20 @@ A file explorer for the terminal, written in [Blood](https://github.com/anomalyc
 
 ## Install
 
-You need Linux on x86-64 or arm64, [Blood](https://github.com/anomalyco/blood#get-started) and Clang 16 or newer. Then:
+On Linux x86-64 with glibc 2.34 or newer (Ubuntu 22.04, Debian 12, Fedora 35...), download the [latest release](https://github.com/iGusky/blooder/releases/latest):
+
+```sh
+curl -fsSLO https://github.com/iGusky/blooder/releases/latest/download/blooder-linux-x86_64.tar.gz
+tar -xzf blooder-linux-x86_64.tar.gz
+mkdir -p ~/.local/bin
+cp blooder-linux-x86_64/blooder ~/.local/bin/
+```
+
+It's a single file of about 1.3 MB. If `blooder` isn't found afterwards, add `~/.local/bin` to your `PATH`.
+
+### From source
+
+On Linux x86-64 or arm64, with [Blood](https://github.com/anomalyco/blood#get-started) and Clang 16 or newer:
 
 ```sh
 git clone https://github.com/iGusky/blooder.git && cd blooder
@@ -31,8 +44,6 @@ blood pkg fetch
 mkdir -p ~/.local/bin
 blood build -o ~/.local/bin/blooder
 ```
-
-The result is a single file of about 1.3 MB. If `blooder` isn't found afterwards, add `~/.local/bin` to your `PATH`.
 
 ## Use
 
