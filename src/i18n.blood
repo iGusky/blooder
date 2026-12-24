@@ -1,0 +1,196 @@
+/// Every text the user can see, and which language to show it in.
+///
+/// To add a language, follow `docs/TRANSLATING.md`: one file in `src/locales/`, plus the three
+/// places in this file marked "NEW LANGUAGE".
+namespace blooder
+
+/// How much text was copied from the viewer.
+@derive(Copy)
+pub enum Amount {
+    /// The cursor's line, because nothing was selected.
+    Line
+    /// Part of a single line.
+    Selection
+    /// A selection covering this many lines, always 2 or more.
+    Lines(u64)
+}
+
+/// The catalog. Each variant is one text, and its comment is the context a translator needs.
+///
+/// - "Status line" is the single row near the bottom of the screen. It is cut on the right when it
+///   doesn't fit, so put what matters first. No final period.
+/// - "Reason" is a fragment shown after a colon, as in `Can't open notes.txt: permission denied`.
+///   Start it in lower case if the language allows it.
+/// - Key names in key hints (`Enter`, `c`, `N`...) are the keys the program reads. Translate a key's
+///   name only as printed on local keyboards (`Shift`, `Mayús`), and never change a letter.
+pub enum Text {
+    // --- File list ---
+    /// Shown in place of the list when a directory has nothing to show. In parentheses.
+    EmptyDir
+    /// Small tag at the right of a row that is a symbolic link. One short word.
+    LinkTag
+    /// Status line: how many entries the directory shows. Can be 0 or 1.
+    Items(u64)
+    /// Status line: this many entries are left out because their names aren't valid UTF-8.
+    HiddenNames(u64)
+
+    // --- Key hints, the last row of the screen. `key action`, separated by ` · ` ---
+    /// File list, on screens under 116 columns. At most 78 cells. Keys: Enter opens, Tab goes to
+    /// the path bar, c copies, x cuts, v pastes, n makes a file, q quits.
+    HintsList
+    /// File list, on wide screens. At most 114 cells. The same, plus: ← goes to the parent
+    /// directory, N makes a folder, . shows or hides hidden files.
+    HintsListWide
+    /// Path bar (the breadcrumb at the top). At most 78 cells. ←→ choose a directory of the path,
+    /// Enter goes there, Esc returns to the list, q quits.
+    HintsPath
+    /// Text viewer. At most 78 cells. Esc returns to the file list, c copies, Shift+arrows or v
+    /// select text, a selects everything, q closes the viewer (not the program).
+    HintsViewer
+
+    // --- The "new file" / "new folder" dialog, 46 cells wide inside ---
+    /// Dialog title.
+    NewFileTitle
+    /// Dialog title.
+    NewFolderTitle
+    /// Placeholder in the empty name field. One word, lower case.
+    NamePlaceholder
+    /// Under the field: Enter creates it, Esc cancels. At most 46 cells.
+    DialogHint
+    /// Error under the field: it was left empty.
+    NameEmpty
+    /// Error under the field: the name is `.` or `..`.
+    NameReserved
+    /// Error under the field: the name has a `/`.
+    NameHasSlash
+
+    // --- Copying, cutting and pasting files. Status line; the text is the file's name ---
+    /// The user pressed c. Also tell them that v pastes.
+    FileCopied(str)
+    /// The user pressed x: it moves when pasted. Also tell them that v pastes.
+    FileCut(str)
+    /// A copy was made here, under this name.
+    FilePasted(str)
+    /// A cut file was moved here, under this name.
+    FileMoved(str)
+    /// The new file or folder was made.
+    Created(str)
+    /// The user pressed v without copying or cutting first.
+    NothingToPaste
+    /// The user cut a file and pasted it in the directory it was already in.
+    AlreadyHere
+    /// The user tried to paste a directory inside itself.
+    IntoItself
+    /// Goes INTO A FILE NAME, not on screen, when the name is taken: `notes (copy).txt`,
+    /// `notes (copy 2).txt`. One word, without parentheses or `/`.
+    CopyWord
+
+    // --- Viewing and copying text. Status line ---
+    /// The desktop's clipboard has the text.
+    TextCopied(Amount)
+    /// The text was sent to the terminal's clipboard. It can't be confirmed, so don't say "copied".
+    TextSent(Amount)
+    /// The clipboard refused the text.
+    CopyFailed
+    /// The user pressed c on an empty line with nothing selected.
+    NothingToCopy
+    /// This file is over the viewer's limit, 16 MB.
+    TooBig(str)
+    /// This file isn't UTF-8 text: a program, a picture, or an old encoding.
+    NotText(str)
+
+    // --- Failures. Status line, except for the reasons that complete them ---
+    /// A file or directory (`what`) couldn't be opened. `why` is one of the reasons below.
+    CantOpen { what: str, why: str }
+    /// Pasting `what` failed. `why` is one of the reasons below.
+    CantPaste { what: str, why: str }
+    /// Making the file or folder `what` failed. `why` is one of the reasons below.
+    CantCreate { what: str, why: str }
+    /// Reason: there is nothing at that path.
+    WhyNotFound
+    /// Reason: the system denies access.
+    WhyDenied
+    /// Reason: something already has that name.
+    WhyExists
+    /// Reason: it's a file, and a directory was needed.
+    WhyNotDir
+    /// Reason: it is, or contains, something that can't be copied, like a socket.
+    WhyCantCopy
+    /// Reason: the disk is full.
+    WhyNoSpace
+    /// Reason: the disk only allows reading.
+    WhyReadOnly
+    /// Reason: the name is too long for the disk.
+    WhyTooLong
+    /// Reason: any other failure, in the system's own English words. Usually just the words.
+    WhyOther(str)
+}
+
+@derive(Copy, Eq, Show)
+pub enum Lang {
+    En
+    Es
+    // NEW LANGUAGE 1 of 3: its variant, above this line.
+}
+
+/// Every language there is.
+pub const LANGS: [Lang; 2] = [.En, .Es] // NEW LANGUAGE 2 of 3: add it here, and update the count.
+
+/// The language's code as it starts a locale name (`es` in `es_MX.UTF-8`), in lower case. A regional
+/// variant is written `pt_br`, and wins over plain `pt` for users of that region.
+pub fn Lang.code(l: Lang) -> str {
+    match l {
+        .En => "en",
+        .Es => "es",
+        // NEW LANGUAGE 3 of 3: its code here, and its file in `Lang.text` below.
+    }
+}
+
+/// `t` in language `l`.
+pub fn Lang.text(l: Lang, t: Text) -> str {
+    match l {
+        .En => blooder.locales.en(t),
+        .Es => blooder.locales.es(t),
+    }
+}
+
+/// The language for a locale name such as `es_MX.UTF-8`, `pt-BR` or `en`.
+pub fn lang_of_locale(name: str) -> Option<Lang> {
+    let tag = ""
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        // The encoding (`.UTF-8`) and the variant (`@euro`) don't matter here.
+        if c == '.' || c == '@' { break }
+        let lower: u8 = if c >= 'A' && c <= 'Z' { c + 32 } else if c == '-' { '_' } else { c }
+        if lower < 128 { tag.push(std.text.from_utf8_slice([lower]) ?? "") }
+    }
+    for l in LANGS {
+        if l.code() == tag { return .Some(l) }
+    }
+    let base = tag[0..tag.find("_") ?? tag.len()]
+    for l in LANGS {
+        if l.code() == base { return .Some(l) }
+    }
+    .None
+}
+
+/// Picks the language as GNU gettext does. `locale` is the first of `LC_ALL`, `LC_MESSAGES` and
+/// `LANG` that is set, and `language` is `LANGUAGE`, a list like `ca:es`. English if none is known.
+pub fn pick_lang(locale: str, language: str) -> Lang {
+    let base = locale[0..locale.find(".") ?? locale.len()]
+    // The C locale asks for untranslated programs, whatever `LANGUAGE` says.
+    if base.is_empty() || base == "C" || base == "POSIX" { return .En }
+    for name in language.split(":") {
+        if lang_of_locale(name) is .Some(l) { return l }
+    }
+    lang_of_locale(locale) ?? .En
+}
+
+/// The user's language.
+pub fn Lang.from_env() -> Lang needs { std.sys.Env } {
+    let locale = ""
+    for name in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        if locale.is_empty() { locale = std.sys.Env.var(name) ?? "" }
+    }
+    pick_lang(locale, std.sys.Env.var("LANGUAGE") ?? "")
+}

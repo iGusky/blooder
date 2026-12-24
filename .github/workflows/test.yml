@@ -1,0 +1,22 @@
+name: test
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y clang lld
+      - name: Install Blood
+        run: |
+          curl -fsSLO https://github.com/anomalyco/blood/raw/v0.0.21/tools/install/install.sh
+          sh install.sh --version 0.0.21
+          rm install.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood check
+      - run: blood test
+      - run: blood lint
+      - run: blood build -o blooder

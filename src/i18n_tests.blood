@@ -1,0 +1,107 @@
+/// Checks every language in `LANGS`, so a new one is covered without touching this file.
+namespace blooder
+
+const NAME: str = "x1y2.txt"
+const WHY: str = "w3w4"
+
+/// One of each text. Add new variants of `Text` here.
+priv fn samples() -> Vec<Text> {
+    [
+        .EmptyDir, .LinkTag, .Items(0), .Items(1), .Items(27), .HiddenNames(1), .HiddenNames(27),
+        .HintsList, .HintsListWide, .HintsPath, .HintsViewer,
+        .NewFileTitle, .NewFolderTitle, .NamePlaceholder, .DialogHint,
+        .NameEmpty, .NameReserved, .NameHasSlash,
+        .NothingToPaste, .AlreadyHere, .IntoItself, .CopyWord,
+        .TextCopied(.Line), .TextCopied(.Selection), .TextCopied(.Lines(27)),
+        .TextSent(.Line), .TextSent(.Selection), .TextSent(.Lines(27)),
+        .CopyFailed, .NothingToCopy,
+        .WhyNotFound, .WhyDenied, .WhyExists, .WhyNotDir, .WhyCantCopy, .WhyNoSpace, .WhyReadOnly,
+        .WhyTooLong, .WhyOther(WHY),
+    ]
+}
+
+/// The texts that must mention a file.
+priv fn named() -> Vec<Text> {
+    [
+        .FileCopied(NAME), .FileCut(NAME), .FilePasted(NAME), .FileMoved(NAME), .Created(NAME),
+        .TooBig(NAME), .NotText(NAME),
+        .CantOpen { what: NAME, why: WHY },
+        .CantPaste { what: NAME, why: WHY },
+        .CantCreate { what: NAME, why: WHY },
+    ]
+}
+
+priv fn width(l: Lang, t: Text) -> u64 { l.text(t).str_width() }
+
+test "every text exists in every language, on one clean line" {
+    for l in LANGS {
+        for t in samples() {
+            let s = l.text(t)
+            assert !s.is_empty() && s.trim() == s && !s.contains("\n")
+        }
+        for t in named() { assert l.text(t).contains(NAME) }
+        let failures: Vec<Text> = [.CantOpen { what: NAME, why: WHY }, .CantPaste { what: NAME, why: WHY }, .CantCreate { what: NAME, why: WHY }]
+        for t in failures {
+            assert l.text(t).contains(WHY)
+        }
+        assert l.text(.Items(27)).contains("27") && l.text(.HiddenNames(27)).contains("27")
+        assert l.text(.TextCopied(.Lines(27))).contains("27") && l.text(.TextSent(.Lines(27))).contains("27")
+    }
+}
+
+test "texts with a fixed space fit in it" {
+    for l in LANGS {
+        assert width(l, .HintsList) <= 78
+        assert width(l, .HintsPath) <= 78
+        assert width(l, .HintsViewer) <= 78
+        assert width(l, .HintsListWide) <= 114
+        let dialog: Vec<Text> = [.DialogHint, .NewFileTitle, .NewFolderTitle]
+        for t in dialog { assert width(l, t) <= 46 }
+    }
+}
+
+test "the key hints name the real keys" {
+    for l in LANGS {
+        for key in ["c ", "x ", "v ", "n ", "q "] { assert l.text(.HintsList).contains(key) }
+        for key in ["← ", "c ", "x ", "v ", "n ", "N ", ". ", "q "] { assert l.text(.HintsListWide).contains(key) }
+        for key in ["←→ ", "q "] { assert l.text(.HintsPath).contains(key) }
+        for key in ["c ", "v ", "a ", "q "] { assert l.text(.HintsViewer).contains(key) }
+    }
+}
+
+test "the copy word is safe in a file name" {
+    for l in LANGS {
+        let word = l.text(.CopyWord)
+        assert name_problem(word) is .None && !word.contains("(") && !word.contains(".")
+    }
+}
+
+test "a locale name gives its language" {
+    for l in LANGS { assert lang_of_locale(l.code()) == .Some(l) }
+    assert lang_of_locale("es_MX.UTF-8") == .Some(.Es)
+    assert lang_of_locale("es-AR") == .Some(.Es)
+    assert lang_of_locale("ES_es@euro") == .Some(.Es)
+    assert lang_of_locale("en_GB.UTF-8") == .Some(.En)
+    assert lang_of_locale("est_EE") is .None
+    assert lang_of_locale("") is .None
+}
+
+test "an unknown or missing language falls back to English" {
+    assert pick_lang("es_MX.UTF-8", "") == .Es
+    assert pick_lang("xx_XX.UTF-8", "") == .En
+    assert pick_lang("", "") == .En
+    assert pick_lang("C.UTF-8", "es") == .En
+    // `LANGUAGE` is a list of preferences, and wins over the locale.
+    assert pick_lang("en_US.UTF-8", "xx:es:en") == .Es
+    assert pick_lang("es_MX.UTF-8", "xx") == .Es
+}
+
+test "LC_ALL wins over LANG" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.TestControl.set("LANG", "en_US.UTF-8")
+        std.sys.Env.TestControl.set("LC_ALL", "es_ES.UTF-8")
+        assert Lang.from_env() == .Es
+        std.sys.Env.TestControl.set("LC_ALL", "")
+        assert Lang.from_env() == .En
+    }
+}

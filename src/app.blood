@@ -1,0 +1,455 @@
+/// What the explorer knows, and how keys and clicks change it.
+namespace blooder
+
+/// Where the keyboard goes.
+@derive(Copy, Eq)
+pub enum Mode {
+    List
+    Crumbs
+    Viewer
+    Prompt
+}
+
+/// Clicks. Indices refer to the frame that was on screen.
+@derive(Copy)
+pub enum Msg {
+    Crumb(u64)
+    Row(u64)
+    Cancel
+}
+
+/// What was copied or cut.
+pub struct Clip {
+    path: str
+    cut: bool
+}
+
+pub struct App {
+    lang: Lang
+    cwd: str
+    crumbs: Vec<Crumb>
+    entries: Vec<Entry> = []
+    selected: u64 = 0
+    /// First row on screen.
+    offset: u64 = 0
+    /// Rows that fit on screen, as of the last frame.
+    view_rows: u64 = 1
+    mode: Mode = .List
+    /// The highlighted crumb while `mode` is `.Crumbs`.
+    crumb: u64 = 0
+    clip: Option<Clip> = .None
+    note: str = ""
+    note_bad: bool = false
+    show_hidden: bool = false
+    input: tui.TextInputState
+    /// Whether the prompt makes a folder instead of a file.
+    make_dir: bool = false
+    /// The open file. It stays as it is until another one is opened or it's closed.
+    viewer: Viewer = Viewer.of_text("", "")
+    /// The first screen column of the viewer, while it's on screen.
+    viewer_x: Option<u64> = .None
+}
+
+/// Opens the explorer at `dir`, which must be an absolute path.
+pub fn App.open(dir: str, lang: Lang) -> App needs { std.sys.Fs } {
+    let app = App { lang, cwd: dir.clone(), crumbs: crumbs_of(dir), input: tui.TextInputState.single_line() }
+    go(mut app, dir, "")
+    app
+}
+
+fn App.say(mut app: App, note: Text) {
+    app.note = app.lang.text(note)
+    app.note_bad = false
+}
+
+fn App.complain(mut app: App, note: Text) {
+    app.note = app.lang.text(note)
+    app.note_bad = true
+}
+
+/// Clears the status line.
+fn App.hush(mut app: App) {
+    app.note = ""
+    app.note_bad = false
+}
+
+/// Why something failed, in words that complete a sentence.
+fn explain(lang: Lang, kind: std.sys.IoKind) -> str {
+    let why: Text = match kind {
+        .NotFound => .WhyNotFound,
+        .Denied => .WhyDenied,
+        .Exists => .WhyExists,
+        .NotDir => .WhyNotDir,
+        .Invalid => .WhyCantCopy,
+        .Other { code } if code == std.os.ENOSPC => .WhyNoSpace,
+        .Other { code } if code == std.os.EROFS => .WhyReadOnly,
+        .Other { code } if code == std.os.ENAMETOOLONG => .WhyTooLong,
+        _ => .WhyOther(kind.message()),
+    }
+    lang.text(why)
+}
+
+/// Keeps the selection on a real row, and that row on screen.
+pub fn App.settle(mut app: App) {
+    let n = app.entries.len()
+    if n == 0 {
+        app.selected = 0
+        app.offset = 0
+        return
+    }
+    let rows = std.num.max<u64>(app.view_rows, 1)
+    app.selected = std.num.min<u64>(app.selected, n - 1)
+    if app.selected < app.offset { app.offset = app.selected }
+    if app.selected >= app.offset + rows { app.offset = app.selected + 1 - rows }
+    let last = if n > rows { n - rows } else { 0 }
+    app.offset = std.num.min<u64>(app.offset, last)
+}
+
+/// Shows `dir` with `focus` selected, if it's there. On failure nothing moves.
+fn go(mut app: App, dir: str, focus: str) -> () needs { std.sys.Fs } {
+    try {
+        let listing = read_dir(dir, app.show_hidden)?
+        if listing.unreadable > 0 { app.say(.HiddenNames(listing.unreadable)) } else { app.hush() }
+        app.entries = listing.entries
+        app.cwd = dir.clone()
+        app.crumbs = crumbs_of(dir)
+        app.crumb = app.crumbs.len() - 1
+        app.selected = 0
+        app.offset = 0
+        for i in 0..app.entries.len() {
+            if app.entries[i].name == focus { app.selected = i }
+        }
+        app.settle()
+    } catch {
+        std.sys.IoError { kind, .. } => app.complain(.CantOpen { what: dir.clone(), why: explain(app.lang, kind) })
+    }
+}
+
+/// Reads the current directory again, selecting `focus`.
+fn reload(mut app: App, focus: str) -> () needs { std.sys.Fs } {
+    let dir = app.cwd.clone()
+    go(mut app, dir, focus)
+}
+
+fn App.selected_name(app: App) -> str {
+    if app.selected < app.entries.len() { app.entries[app.selected].name.clone() } else { "" }
+}
+
+/// Goes to crumb `i`, selecting the directory we came through.
+fn open_crumb(mut app: App, i: u64) -> () needs { std.sys.Fs } {
+    app.mode = .List
+    if i >= app.crumbs.len() { return }
+    let path = app.crumbs[i].path.clone()
+    let from = if i + 1 < app.crumbs.len() { app.crumbs[i + 1].label.clone() } else { app.selected_name() }
+    go(mut app, path, from)
+}
+
+fn open_selected(mut app: App) -> () needs { std.sys.Fs } {
+    if app.selected >= app.entries.len() { return }
+    let name = app.selected_name()
+    if app.entries[app.selected].is_dir {
+        let path = std.path.join(app.cwd, name)
+        go(mut app, path, "")
+    } else {
+        open_file(mut app, name)
+    }
+}
+
+/// Shows a text file on the right. The one already open just gets the keyboard back.
+fn open_file(mut app: App, name: str) -> () needs { std.sys.Fs } {
+    let path = std.path.join(app.cwd, name)
+    app.hush()
+    if app.viewer.path == path {
+        app.mode = .Viewer
+        return
+    }
+    try {
+        match move open_text(path)? {
+            .Text(d) => {
+                app.viewer = d
+                app.mode = .Viewer
+            }
+            .TooBig => app.complain(.TooBig(name.clone()))
+            .NotText => app.complain(.NotText(name.clone()))
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => app.complain(.CantOpen { what: name.clone(), why: explain(app.lang, kind) })
+    }
+}
+
+fn copy_text(mut app: App) -> () needs { Clipboard } {
+    let text = app.viewer.to_copy()
+    if text.is_empty() {
+        app.complain(.NothingToCopy)
+        return
+    }
+    let n = std.text.count(text, "\n") + 1
+    let what: Amount = if app.viewer.selection() is .None { .Line } else if n == 1 { .Selection } else { .Lines(n) }
+    match Clipboard.put(text) {
+        .Desktop => app.say(.TextCopied(what))
+        .Terminal => app.say(.TextSent(what))
+        .Failed => app.complain(.CopyFailed)
+    }
+}
+
+fn viewer_key(mut app: App, code: u32, mods: u8) -> tui.Action needs { Clipboard } {
+    let ctrl = mods & terminal.MOD_CTRL != 0
+    let shift = mods & terminal.MOD_SHIFT != 0
+    if mods & (terminal.MOD_ALT | terminal.MOD_SUPER) != 0 { return .None }
+    // Here Ctrl-C copies, as it would anywhere else, instead of quitting.
+    if code == 'c' || code == 'y' || (ctrl && code == 'C') {
+        copy_text(mut app)
+        return .Redraw
+    }
+    if code == terminal.KEY_ESCAPE || code == terminal.KEY_TAB {
+        app.mode = .List
+        app.hush()
+        return .Redraw
+    }
+    if code == 'q' {
+        app.viewer = Viewer.of_text("", "")
+        app.mode = .List
+        app.hush()
+        return .Redraw
+    }
+    if code == 'a' {
+        app.viewer.select_all()
+    } else if code == 'v' {
+        app.viewer.toggle_marking()
+    } else if !app.viewer.move_key(code, shift, ctrl) {
+        return .None
+    }
+    app.hush()
+    .Redraw
+}
+
+/// Presses, drags and the wheel. Clicks on the list and the breadcrumb arrive as `Msg` instead.
+fn mouse(mut app: App, kind: u8, button: u8, col: u64, row: u64) -> tui.Action {
+    if app.mode is .Prompt { return .None }
+    let wheel = kind == terminal.MOUSE_SCROLL_UP || kind == terminal.MOUSE_SCROLL_DOWN
+    let down = kind == terminal.MOUSE_SCROLL_DOWN
+    let over = match app.viewer_x {
+        .Some(x) => col >= x,
+        .None => false,
+    }
+    if over && wheel {
+        app.viewer.scroll(down, 3)
+        return .Redraw
+    }
+    // The row above the text is the viewer's title.
+    if over && kind == terminal.MOUSE_PRESS && button == 0 && row + 1 >= app.viewer.y && row < app.viewer.y + app.viewer.h {
+        if row >= app.viewer.y { app.viewer.press(col, row) }
+        app.mode = .Viewer
+        return .Redraw
+    }
+    if app.viewer.dragging && kind == terminal.MOUSE_DRAG {
+        app.viewer.drag(col, row)
+        return .Redraw
+    }
+    if app.viewer.dragging && kind == terminal.MOUSE_RELEASE {
+        app.viewer.release()
+        return .Redraw
+    }
+    if wheel && !over {
+        move_by(mut app, down, 3)
+        return .Redraw
+    }
+    .None
+}
+
+fn go_up(mut app: App) -> () needs { std.sys.Fs } {
+    let n = app.crumbs.len()
+    if n > 1 { open_crumb(mut app, n - 2) }
+}
+
+fn take(mut app: App, cut: bool) {
+    let name = app.selected_name()
+    if name.is_empty() { return }
+    app.clip = .Some(Clip { path: std.path.join(app.cwd, name), cut })
+    app.say(if cut { .FileCut(name) } else { .FileCopied(name) })
+}
+
+fn paste_here(mut app: App) -> () needs { std.sys.Fs } {
+    let (from, cut) = match app.clip {
+        .Some(c) => (c.path.clone(), c.cut),
+        .None => {
+            app.complain(.NothingToPaste)
+            return
+        }
+    }
+    try {
+        match paste(from, app.cwd, cut, app.lang.text(.CopyWord))? {
+            .Done(name) => {
+                if cut { app.clip = .None }
+                reload(mut app, name)
+                app.say(if cut { .FileMoved(name.clone()) } else { .FilePasted(name.clone()) })
+            }
+            .SamePlace => {
+                app.clip = .None
+                app.say(.AlreadyHere)
+            }
+            .IntoItself => app.complain(.IntoItself)
+        }
+    } catch {
+        std.sys.IoError { kind, path } => {
+            let here = app.selected_name()
+            reload(mut app, here)
+            app.complain(.CantPaste { what: path.clone(), why: explain(app.lang, kind) })
+        }
+    }
+}
+
+fn ask_name(mut app: App, make_dir: bool) {
+    app.make_dir = make_dir
+    app.input.clear()
+    app.hush()
+    app.mode = .Prompt
+}
+
+fn accept_name(mut app: App) -> () needs { std.sys.Fs } {
+    let name = app.input.text().trim()
+    if name_problem(name) is .Some(why) {
+        app.complain(why)
+        return
+    }
+    try {
+        if app.make_dir {
+            std.sys.Fs.create_dir(std.path.join(app.cwd, name))?
+        } else {
+            create_file(app.cwd, name)?
+        }
+        app.mode = .List
+        if name.starts_with(".") { app.show_hidden = true }
+        reload(mut app, name)
+        app.say(.Created(name.clone()))
+    } catch {
+        std.sys.IoError { kind, .. } => app.complain(.CantCreate { what: name.clone(), why: explain(app.lang, kind) })
+    }
+}
+
+/// Handles a click.
+pub fn update(mut app: App, msg: Msg) -> tui.Action needs { std.sys.Fs } {
+    match msg {
+        .Crumb(i) => open_crumb(mut app, i)
+        .Row(i) => {
+            let again = app.mode is .List && app.selected == i
+            app.mode = .List
+            app.selected = i
+            app.settle()
+            if again { open_selected(mut app) }
+        }
+        .Cancel => {
+            app.mode = .List
+            app.hush()
+        }
+    }
+    .Redraw
+}
+
+fn move_by(mut app: App, down: bool, n: u64) {
+    app.selected = if down { app.selected + n } else { app.selected - std.num.min<u64>(n, app.selected) }
+    app.settle()
+}
+
+fn list_key(mut app: App, code: u32) -> tui.Action needs { std.sys.Fs } {
+    let page = std.num.max<u64>(app.view_rows, 1)
+    match code {
+        'q' => return .Quit
+        'c' => take(mut app, false)
+        'x' => take(mut app, true)
+        'v' => paste_here(mut app)
+        'n' => ask_name(mut app, false)
+        'N' => ask_name(mut app, true)
+        'r' => {
+            let here = app.selected_name()
+            reload(mut app, here)
+        }
+        '.' => {
+            app.show_hidden = !app.show_hidden
+            let here = app.selected_name()
+            reload(mut app, here)
+        }
+        _ => {
+            if code == terminal.KEY_UP || code == 'k' {
+                move_by(mut app, false, 1)
+            } else if code == terminal.KEY_DOWN || code == 'j' {
+                move_by(mut app, true, 1)
+            } else if code == terminal.KEY_PAGE_UP {
+                move_by(mut app, false, page)
+            } else if code == terminal.KEY_PAGE_DOWN {
+                move_by(mut app, true, page)
+            } else if code == terminal.KEY_HOME {
+                move_by(mut app, false, app.selected)
+            } else if code == terminal.KEY_END {
+                move_by(mut app, true, app.entries.len())
+            } else if code == terminal.KEY_ENTER || code == terminal.KEY_RIGHT || code == 'l' {
+                open_selected(mut app)
+            } else if code == terminal.KEY_BACKSPACE || code == terminal.KEY_LEFT || code == 'h' {
+                go_up(mut app)
+            } else if code == terminal.KEY_TAB {
+                app.mode = .Crumbs
+                app.crumb = app.crumbs.len() - 1
+            } else {
+                return .None
+            }
+        }
+    }
+    .Redraw
+}
+
+fn crumb_key(mut app: App, code: u32) -> tui.Action needs { std.sys.Fs } {
+    if code == 'q' { return .Quit }
+    if code == terminal.KEY_LEFT || code == 'h' {
+        if app.crumb > 0 { app.crumb -= 1 }
+    } else if code == terminal.KEY_RIGHT || code == 'l' {
+        if app.crumb + 1 < app.crumbs.len() { app.crumb += 1 }
+    } else if code == terminal.KEY_HOME {
+        app.crumb = 0
+    } else if code == terminal.KEY_END {
+        app.crumb = app.crumbs.len() - 1
+    } else if code == terminal.KEY_ENTER {
+        let i = app.crumb
+        open_crumb(mut app, i)
+    } else if code == terminal.KEY_TAB && app.viewer.is_open() {
+        app.mode = .Viewer
+    } else if code == terminal.KEY_TAB || code == terminal.KEY_ESCAPE || code == terminal.KEY_DOWN {
+        app.mode = .List
+    } else {
+        return .None
+    }
+    .Redraw
+}
+
+/// Handles everything that isn't a click. `rx` holds the bytes a paste points into.
+pub fn on_event(mut app: App, ev: terminal.Event, rx: [u8]) -> tui.Action needs { std.sys.Fs, Clipboard } {
+    match ev {
+        .Key { code, mods, kind, .. } => {
+            if kind == terminal.KEY_RELEASE { return .None }
+            if app.mode is .Prompt {
+                // Ctrl-C has to reach the runtime, which quits.
+                if mods & terminal.MOD_CTRL != 0 && (code == 'c' || code == 'C') { return .None }
+                match app.input.handle_key(tui.KeyEvent { code, mods, kind }) {
+                    .Submit => accept_name(mut app)
+                    .Cancel => {
+                        app.mode = .List
+                        app.hush()
+                    }
+                    _ => {}
+                }
+                return .Redraw
+            }
+            if app.mode is .Viewer { return viewer_key(mut app, code, mods) }
+            if mods & (terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SUPER) != 0 { return .None }
+            if app.mode is .Crumbs { crumb_key(mut app, code) } else { list_key(mut app, code) }
+        }
+        .Mouse { kind, button, col, row, .. } => mouse(mut app, kind, button, col.to_u64(), row.to_u64())
+        .Paste { span } => {
+            if !(app.mode is .Prompt) { return .None }
+            let from = span.off.to_u64()
+            let text = std.text.from_utf8_slice(rx[from..from + span.len.to_u64()]) ?? ""
+            let _ = app.input.paste(text)
+            .Redraw
+        }
+        _ => .None
+    }
+}

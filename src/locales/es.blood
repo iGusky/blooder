@@ -1,0 +1,63 @@
+/// Spanish (español).
+/// What each text is for is explained in `src/i18n.blood`.
+namespace blooder.locales
+
+priv fn es_amount(a: blooder.Amount) -> str {
+    match a {
+        .Line => "la línea",
+        .Selection => "la selección",
+        .Lines(n) => "${n} líneas",
+    }
+}
+
+pub fn es(t: blooder.Text) -> str {
+    match t {
+        .EmptyDir => "(vacío)",
+        .LinkTag => "enlace",
+        .Items(n) => if n == 1 { "1 elemento" } else { "${n} elementos" },
+        .HiddenNames(n) => if n == 1 { "1 nombre que no es UTF-8 no se muestra" } else { "${n} nombres que no son UTF-8 no se muestran" },
+
+        .HintsList => "Enter abrir · Tab ruta · c copiar · x cortar · v pegar · n archivo · q salir",
+        .HintsListWide => "Enter abrir · ← subir · Tab ruta · c copiar · x cortar · v pegar · n archivo · N directorio · . ocultos · q salir",
+        .HintsPath => "←→ elegir · Enter ir · Esc volver a la lista · q salir",
+        .HintsViewer => "Esc archivos · c copiar · Mayús+flechas o v marcar · a todo · q cerrar",
+
+        .NewFileTitle => "Nuevo archivo",
+        .NewFolderTitle => "Nuevo directorio",
+        .NamePlaceholder => "nombre",
+        .DialogHint => "Enter crea · Esc cancela",
+        .NameEmpty => "Escribe un nombre",
+        .NameReserved => "Ese nombre está reservado",
+        .NameHasSlash => "El nombre no puede contener /",
+
+        .FileCopied(name) => "Copiado: ${name}. Pulsa v para pegar",
+        .FileCut(name) => "Cortado: ${name}. Pulsa v para pegar",
+        .FilePasted(name) => "Pegado: ${name}",
+        .FileMoved(name) => "Movido: ${name}",
+        .Created(name) => "Creado: ${name}",
+        .NothingToPaste => "No hay nada que pegar",
+        .AlreadyHere => "Ya estaba en este directorio",
+        .IntoItself => "No se puede pegar un directorio dentro de sí mismo",
+        .CopyWord => "copia",
+
+        .TextCopied(a) => "Copiado al portapapeles: ${es_amount(a)}",
+        .TextSent(a) => "Enviado al portapapeles de la terminal: ${es_amount(a)}",
+        .CopyFailed => "No se pudo copiar al portapapeles",
+        .NothingToCopy => "No hay texto que copiar en esta línea",
+        .TooBig(name) => "${name} es demasiado grande para verlo (máximo 16 MB)",
+        .NotText(name) => "${name} no es un archivo de texto UTF-8",
+
+        .CantOpen { what, why } => "No se pudo abrir ${what}: ${why}",
+        .CantPaste { what, why } => "No se pudo pegar ${what}: ${why}",
+        .CantCreate { what, why } => "No se pudo crear ${what}: ${why}",
+        .WhyNotFound => "no existe",
+        .WhyDenied => "permiso denegado",
+        .WhyExists => "ya existe algo con ese nombre",
+        .WhyNotDir => "no es un directorio",
+        .WhyCantCopy => "contiene algo que no se puede copiar",
+        .WhyNoSpace => "el disco está lleno",
+        .WhyReadOnly => "el disco es de solo lectura",
+        .WhyTooLong => "el nombre es demasiado largo",
+        .WhyOther(detail) => detail.clone(),
+    }
+}

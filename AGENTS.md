@@ -1,0 +1,37 @@
+# blooder
+
+A terminal file explorer, written in Blood. This is a Blood package (`package.blood` + `.blood` files).
+
+Blood is newer than most models' training data, so don't guess its syntax. Run `blood guide` for syntax/laws, `blood guide std` for typed stdlib signatures, `blood guide ui` for the `tui` package, and `blood guide list` for all topics.
+
+## Commands
+
+- `blood check` and `blood test` after every edit (both auto-sync disk), and `blood lint` once at the end.
+- `blood run -- DIR` needs a real terminal. To see the program from a script, run it inside `tmux` and read it with `tmux capture-pane -p`.
+
+## Layout
+
+| File | Holds |
+|---|---|
+| `src/main.blood` | Startup: language, first directory, terminal loop |
+| `src/app.blood` | `App`, the whole state, and what each key and click does |
+| `src/view.blood` | Drawing. Nothing here touches the disk |
+| `src/viewer.blood` | The text viewer: cursor, selection, scrolling |
+| `src/ops.blood` | File operations |
+| `src/clipboard.blood` | The `Clipboard` service |
+| `src/i18n.blood` | Every visible text with its context, and language detection |
+| `src/locales/*.blood` | One file per language |
+| `src/*_tests.blood` | Tests |
+
+## Rules
+
+- **Never lose the user's files.** No operation overwrites anything: a taken name gets a new one (`free_name`). A move between disks removes the original only after the whole copy succeeded.
+- **No visible text outside `src/locales/`.** Add a variant to `Text` in `src/i18n.blood`, with a comment saying where it appears and how much room it has. Then write it in every language, and add it to `samples()` or `named()` in `src/i18n_tests.blood`. The compiler reports any language that lacks it.
+- **Show names from the disk with `text_untrusted`**, never `text`: they can hold terminal escapes.
+- **Tests use `std.sys.MemFs` and `Clipboard.InFile`**, so they never touch the real disk or clipboard. The exception is the test that needs real links and permissions, which works in a `TempDir`.
+- Code, comments and documentation are in English.
+
+## Common tasks
+
+- **Add or fix a translation:** follow `docs/TRANSLATING.md`.
+- **Add a key:** handle it in `list_key`, `crumb_key` or `viewer_key` (`src/app.blood`), name it in the matching `Hints...` text if there's room, add it to the tables in `README.md`, and test it with `press`.

@@ -1,0 +1,63 @@
+/// English. The default, and the reference for the other languages.
+/// What each text is for is explained in `src/i18n.blood`.
+namespace blooder.locales
+
+priv fn en_amount(a: blooder.Amount) -> str {
+    match a {
+        .Line => "the line",
+        .Selection => "the selection",
+        .Lines(n) => "${n} lines",
+    }
+}
+
+pub fn en(t: blooder.Text) -> str {
+    match t {
+        .EmptyDir => "(empty)",
+        .LinkTag => "link",
+        .Items(n) => if n == 1 { "1 item" } else { "${n} items" },
+        .HiddenNames(n) => if n == 1 { "1 name that isn't UTF-8 is not shown" } else { "${n} names that aren't UTF-8 are not shown" },
+
+        .HintsList => "Enter open · Tab path · c copy · x cut · v paste · n new file · q quit",
+        .HintsListWide => "Enter open · ← up · Tab path · c copy · x cut · v paste · n new file · N new folder · . hidden files · q quit",
+        .HintsPath => "←→ choose · Enter go · Esc back to the list · q quit",
+        .HintsViewer => "Esc files · c copy · Shift+arrows or v select · a select all · q close",
+
+        .NewFileTitle => "New file",
+        .NewFolderTitle => "New folder",
+        .NamePlaceholder => "name",
+        .DialogHint => "Enter create · Esc cancel",
+        .NameEmpty => "Type a name",
+        .NameReserved => "That name is reserved",
+        .NameHasSlash => "The name can't contain /",
+
+        .FileCopied(name) => "Copied: ${name}. Press v to paste",
+        .FileCut(name) => "Cut: ${name}. Press v to paste",
+        .FilePasted(name) => "Pasted: ${name}",
+        .FileMoved(name) => "Moved: ${name}",
+        .Created(name) => "Created: ${name}",
+        .NothingToPaste => "There is nothing to paste",
+        .AlreadyHere => "It was already in this directory",
+        .IntoItself => "Can't paste a directory inside itself",
+        .CopyWord => "copy",
+
+        .TextCopied(a) => "Copied to the clipboard: ${en_amount(a)}",
+        .TextSent(a) => "Sent to the terminal's clipboard: ${en_amount(a)}",
+        .CopyFailed => "Couldn't copy to the clipboard",
+        .NothingToCopy => "There is no text to copy on this line",
+        .TooBig(name) => "${name} is too big to view (16 MB at most)",
+        .NotText(name) => "${name} is not a UTF-8 text file",
+
+        .CantOpen { what, why } => "Can't open ${what}: ${why}",
+        .CantPaste { what, why } => "Can't paste ${what}: ${why}",
+        .CantCreate { what, why } => "Can't create ${what}: ${why}",
+        .WhyNotFound => "it doesn't exist",
+        .WhyDenied => "permission denied",
+        .WhyExists => "something already has that name",
+        .WhyNotDir => "it's not a directory",
+        .WhyCantCopy => "it contains something that can't be copied",
+        .WhyNoSpace => "the disk is full",
+        .WhyReadOnly => "the disk is read-only",
+        .WhyTooLong => "the name is too long",
+        .WhyOther(detail) => detail.clone(),
+    }
+}

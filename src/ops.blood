@@ -1,0 +1,178 @@
+/// File system operations. None of them ever overwrites an existing entry.
+namespace blooder
+
+/// One row of the listing. `is_dir` is also true for a symbolic link to a directory.
+pub struct Entry {
+    name: str
+    is_dir: bool
+    is_link: bool = false
+    len: u64 = 0
+}
+
+/// A directory's rows, plus how many names were left out because they aren't UTF-8.
+pub struct Listing {
+    entries: Vec<Entry>
+    unreadable: u64 = 0
+}
+
+/// One step of the breadcrumb: what it shows and where it leads.
+pub struct Crumb {
+    label: str
+    path: str
+}
+
+/// Splits an absolute path into its breadcrumb, from the root down.
+pub fn crumbs_of(path: str) -> Vec<Crumb> {
+    let out: Vec<Crumb> = [Crumb { label: "/", path: "/" }]
+    let at = "/"
+    for part in path.split("/") {
+        if part.is_empty() { continue }
+        at = std.path.join(at, part)
+        out.push(Crumb { label: part.clone(), path: at.clone() })
+    }
+    out
+}
+
+priv fn entry_order(a: Entry, b: Entry) -> Ordering {
+    if a.is_dir != b.is_dir {
+        return if a.is_dir { Ordering.Less } else { Ordering.Greater }
+    }
+    a.name.cmp(b.name)
+}
+
+/// Lists `dir`: directories first, then by name.
+pub fn read_dir(dir: str, show_hidden: bool) -> Listing needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found = std.sys.Fs.list_lossless(dir)?
+    let entries: Vec<Entry> = []
+    for e in found.entries {
+        if !show_hidden && e.name.starts_with(".") { continue }
+        let path = std.path.join(dir, e.name)
+        let is_link = e.kind is .Symlink
+        // An entry can vanish or be unreadable between the listing and here: still show it.
+        let len = try { std.sys.Fs.stat(path)?.len } catch { std.sys.IoError { .. } => 0 }
+        let is_dir = if is_link {
+            try {
+                std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind is .Dir
+            } catch { std.sys.IoError { .. } => false }
+        } else {
+            e.kind is .Dir
+        }
+        entries.push(Entry { name: e.name.clone(), is_dir, is_link, len })
+    }
+    entries.sort_by { a, b => entry_order(a, b) }
+    Listing { entries, unreadable: found.invalid.len() }
+}
+
+/// Why `name` can't name a new entry, or `.None` when it can.
+pub fn name_problem(name: str) -> Option<Text> {
+    if name.is_empty() { return .Some(.NameEmpty) }
+    if name == "." || name == ".." { return .Some(.NameReserved) }
+    if name.contains("/") || name.contains("\0") { return .Some(.NameHasSlash) }
+    .None
+}
+
+/// Creates an empty file, failing `Exists` if something is already there.
+pub fn create_file(dir: str, name: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(std.path.join(dir, name), std.sys.OpenHow.CreateNew)?
+    std.sys.Fs.close(move fd)?
+}
+
+/// `name` if it's free in `dir`, else `name (copy).ext`, `name (copy 2).ext` and so on, where
+/// `word` is "copy" in the user's language.
+pub fn free_name(dir: str, name: str, word: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(std.path.join(dir, name))? { return name.clone() }
+    // The extension starts at the last dot, except in names like `.bashrc`.
+    let dot = name.len()
+    for i in 1..name.len() {
+        if name.byte(i) == '.' { dot = i }
+    }
+    let stem = name[0..dot]
+    let ext = name[dot..name.len()]
+    let n: u64 = 1
+    while true {
+        let candidate = if n == 1 { "${stem} (${word})${ext}" } else { "${stem} (${word} ${n})${ext}" }
+        if !std.sys.Fs.exists(std.path.join(dir, candidate))? { return candidate }
+        n += 1
+    }
+    name.clone()
+}
+
+/// Copies whatever is at `from` to `to`, which must not exist. Links are copied as links.
+priv fn copy_tree(from: str, to: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let st = std.sys.Fs.stat(from)?
+    match st.kind {
+        .File => {
+            let opts = std.sys.CopyOptions { overwrite: .FailIfExists }
+            let _ = std.sys.Fs.copy_file_with(from, to, opts)?
+        }
+        .Symlink => std.sys.Fs.symlink(std.sys.Fs.read_link(from)?, to)?
+        .Dir => {
+            let found = std.sys.Fs.list_lossless(from)?
+            // A name we can't represent would be left behind, and lost in a move.
+            if found.invalid.len() > 0 { fail std.sys.io(.Invalid, from) }
+            // The owner needs write access to fill the copy.
+            std.sys.Fs.create_dir_mode(to, st.mode.to_u32() & 0o777 | 0o700)?
+            for e in found.entries {
+                copy_tree(std.path.join(from, e.name), std.path.join(to, e.name))?
+            }
+        }
+        .Other => fail std.sys.io(.Invalid, from)
+    }
+}
+
+/// Copies to a path known to be free, removing the partial copy if it fails halfway.
+priv fn copy_clean(from: str, to: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    try { copy_tree(from, to)? } catch {
+        std.sys.IoError { kind, path } => {
+            // `Exists` at the top means somebody else just made `to`: it isn't ours to remove.
+            if !(kind is .Exists && path == to) {
+                let _ = try std.sys.Fs.remove_tree(to)
+            }
+            fail std.sys.IoError { kind, path }
+        }
+    }
+}
+
+/// Whether pasting the directory `from` into `dir` would put it inside itself.
+priv fn into_itself(from: str, dir: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !(std.sys.Fs.stat(from)?.kind is .Dir) { return false }
+    let src = std.sys.Fs.resolve(from)?
+    let dst = std.sys.Fs.resolve(dir)?
+    dst == src || dst.starts_with("${src}/")
+}
+
+/// What `paste` did.
+pub enum Pasted {
+    /// Created under this name.
+    Done(str)
+    /// A cut entry was pasted where it already was.
+    SamePlace
+    /// The destination is inside the entry itself.
+    IntoItself
+}
+
+/// Copies or moves `from` into `dir`, picking a free name with `word` (see `free_name`).
+pub fn paste(from: str, dir: str, cut: bool, word: str) -> Pasted needs { std.sys.Fs } fails { std.sys.IoError } {
+    let name = std.path.file_name(from) ?? ""
+    if name.is_empty() { fail std.sys.io(.Invalid, from) }
+    if into_itself(from, dir)? { return .IntoItself }
+    if cut {
+        let parent = std.path.parent(from) ?? "/"
+        if std.sys.Fs.resolve(parent)? == std.sys.Fs.resolve(dir)? { return .SamePlace }
+    }
+    let target = free_name(dir, name, word)?
+    let to = std.path.join(dir, target)
+    if !cut {
+        copy_clean(from, to)?
+        return .Done(target)
+    }
+    try { std.sys.Fs.rename(from, to)? } catch {
+        // Another file system: copy everything first, and only then remove the original.
+        std.sys.IoError { kind: .Other { code }, .. } if code == std.os.EXDEV => {
+            copy_clean(from, to)?
+            std.sys.Fs.remove_tree(from)?
+        }
+        e => fail e
+    }
+    .Done(target)
+}

@@ -1,0 +1,51 @@
+/// The system clipboard, as a service so tests never touch the real one.
+namespace blooder
+
+/// Where copied text went.
+@derive(Copy, Eq)
+pub enum Copied {
+    /// The desktop's clipboard took it.
+    Desktop
+    /// Sent to the terminal, which may or may not support it: there's no answer to wait for.
+    Terminal
+    Failed
+}
+
+pub service Clipboard {
+    fn put(text: str) -> Copied
+}
+
+/// Feeds `text` to `argv`, answering whether the program accepted it.
+priv fn feed(program: str, args: Vec<str>, text: str) -> bool needs { std.sys.Process } {
+    let argv: Vec<str> = [program.clone()]
+    for a in args { argv.push(a.clone()) }
+    // These tools stay behind to serve the clipboard, so they mustn't hold our pipes.
+    let cmd = std.sys.Command { stdout: .Null, stderr: .Null, ..std.sys.argv_command(argv) }
+    try {
+        let child = std.sys.spawn_stdin(cmd)?
+        let sent = try std.sys.PipeChild.write_all(mut child, text)
+        let exit = std.sys.PipeChild.close_exit(move child)?
+        sent.is_ok() && exit is .Code { code: 0 }
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// `wl-copy` or `xclip` on a desktop; otherwise the terminal's own clipboard (OSC 52), which also
+/// works over ssh.
+pub layer Clipboard.Live: Clipboard needs { std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    fn put(text: str) -> Copied {
+        if std.sys.Env.var("WAYLAND_DISPLAY") is .Some(_) {
+            if feed("wl-copy", ["--type", "text/plain"], text) { return .Desktop }
+        }
+        if std.sys.Env.var("DISPLAY") is .Some(_) {
+            if feed("xclip", ["-selection", "clipboard"], text) { return .Desktop }
+        }
+        let seq = terminal.clip_seq_for(text, terminal.caps_from_env().mux)
+        if seq.is_empty() { return .Failed }
+        try {
+            std.sys.Stdio.write_out(seq)?
+            .Terminal
+        } catch { std.sys.IoError { .. } => .Failed }
+    }
+}

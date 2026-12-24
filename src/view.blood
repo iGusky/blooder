@@ -1,0 +1,203 @@
+/// Draws the explorer.
+namespace blooder
+
+/// Cells a crumb takes: its padding, its name and the separator after it.
+priv fn crumb_width(c: Crumb) -> u64 { c.label.str_width() + 5 }
+
+/// The first crumb to show so that crumb `anchor` fits in `cols` cells.
+pub fn first_crumb(crumbs: Vec<Crumb>, anchor: u64, cols: u64) -> u64 {
+    let first = anchor
+    let used = crumb_width(crumbs[anchor]) + 4
+    while first > 0 && used + crumb_width(crumbs[first - 1]) <= cols {
+        first -= 1
+        used += crumb_width(crumbs[first])
+    }
+    first
+}
+
+/// `1.5 MB` and the like.
+pub fn human_size(n: u64) -> str {
+    let units = ["B", "KB", "MB", "GB", "TB"]
+    let u: u64 = 0
+    let whole = n
+    let tenths: u64 = 0
+    while whole >= 1024 && u < 4 {
+        tenths = (whole % 1024) * 10 / 1024
+        whole /= 1024
+        u += 1
+    }
+    if u == 0 { "${whole} B" } else { "${whole}.${tenths} ${units[u]}" }
+}
+
+fn draw_crumbs(app: App, mut v: tui.View<Msg>) {
+    let th = v.theme()
+    let active = app.mode is .Crumbs
+    let last = app.crumbs.len() - 1
+    let anchor = if active { app.crumb } else { last }
+    let cols = v.width().to_u64()
+    let first = first_crumb(app.crumbs, anchor, cols)
+    v.row(width: .Fill, height: .fixed(1), background: th.raised) { v =>
+        if first > 0 {
+            v.box_keyed("more", height: .fixed(1), hover_background: th.selected) { v =>
+                v.text(" … ", foreground: th.link.foreground)
+            }
+            v.on_click(.Crumb(first - 1))
+        }
+        let used: u64 = 4
+        for i in first..app.crumbs.len() {
+            let c = app.crumbs[i]
+            // Whatever is cut on the right stays reachable with the arrow keys.
+            if i > anchor && used + crumb_width(c) > cols { break }
+            used += crumb_width(c)
+            if i > first { v.text(" › ", foreground: th.faint.foreground) }
+            let on = active && i == app.crumb
+            let ink = if on { th.base } else if i == last { th.title.foreground } else { th.link.foreground }
+            let ground = if on { th.accent.foreground } else { th.raised }
+            let hover = if on { th.accent.foreground } else { th.selected }
+            v.box_keyed("crumb${i}", height: .fixed(1), padding: .x(1), background: ground, hover_background: hover) { v =>
+                v.text_untrusted(c.label, foreground: ink, bold: on || i == last)
+            }
+            v.on_click(.Crumb(i))
+        }
+    }
+}
+
+fn draw_row(app: App, i: u64, mut v: tui.View<Msg>) {
+    let th = v.theme()
+    let e = app.entries[i]
+    let on = i == app.selected
+    let is_cut = match app.clip {
+        .Some(c) => c.cut && c.path == std.path.join(app.cwd, e.name),
+        .None => false,
+    }
+    let ground = if on { th.selected } else { th.base }
+    let ink = if e.is_dir { th.accent.foreground } else { th.text.foreground }
+    v.row_keyed("row${i}", width: .Fill, height: .fixed(1), padding: .x(1), gap: 1, background: ground, hover_background: th.selected) { v =>
+        v.text(if on { ">" } else { " " }, foreground: th.accent.foreground, bold: true)
+        v.text(if e.is_dir { "▸" } else { " " }, foreground: ink)
+        v.text_untrusted(e.name, width: .Fill, foreground: ink, bold: e.is_dir, dim: is_cut, italic: is_cut)
+        if e.is_link { v.text(app.lang.text(.LinkTag), foreground: th.faint.foreground) }
+        let size = if e.is_dir { "" } else { human_size(e.len) }
+        v.text(size, width: .fixed(10), align: .End, foreground: th.quiet.foreground)
+    }
+    v.on_click(.Row(i))
+}
+
+/// Draws the open file in the `cols` columns from `x`, and notes where its text went.
+fn draw_viewer(mut d: Viewer, focused: bool, x: u64, cols: u64, rows: u64, mut v: tui.View<Msg>) {
+    let th = v.theme()
+    let digits = "${d.line_count()}".len()
+    d.x = x + digits + 2
+    // Below the breadcrumb, a divider and the title.
+    d.y = 3
+    d.w = if cols > digits + 3 { cols - digits - 3 } else { 1 }
+    d.h = if rows > 1 { rows - 1 } else { 1 }
+    d.clamp()
+    let line = d.line_of(d.cursor)
+    v.col(width: .Fill, height: .Fill, clip: true) { mut v =>
+        let title = if focused { th.accent.foreground } else { th.quiet.foreground }
+        v.row(width: .Fill, height: .fixed(1), padding: .x(1), gap: 1, background: th.raised) { v =>
+            v.text_untrusted(d.name, width: .Fill, foreground: title, bold: focused)
+            v.text("${line + 1}/${d.line_count()}", foreground: th.quiet.foreground)
+        }
+        for i in d.top..std.num.min<u64>(d.top + d.h, d.line_count()) {
+            let number = "${i + 1}"
+            v.row(width: .Fill, height: .fixed(1)) { v =>
+                let ink = if focused && i == line { th.text.foreground } else { th.faint.foreground }
+                v.text(number, width: .fixed((digits + 1).to_u16()), align: .End, foreground: ink)
+                v.text(" ")
+                let runs = d.runs(i, focused)
+                if runs.len() > 0 {
+                    v.rich { v =>
+                        for r in runs {
+                            let style: tui.Style = match r.paint {
+                                .Plain => .{ foreground: th.text.foreground },
+                                .Selected => .{ foreground: th.base, background: th.link.foreground },
+                                .Cursor => .{ foreground: th.base, background: th.accent.foreground },
+                            }
+                            v.span(r.text, style)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn draw_list(app: App, mut v: tui.View<Msg>) {
+    let th = v.theme()
+    let n = app.entries.len()
+    if n == 0 { v.text("  ${app.lang.text(.EmptyDir)}", foreground: th.faint.foreground) }
+    for i in app.offset..std.num.min<u64>(app.offset + app.view_rows, n) {
+        draw_row(app, i, mut v)
+    }
+}
+
+fn draw_prompt(mut app: App, mut v: tui.View<Msg>) {
+    let th = v.theme()
+    let title = app.lang.text(if app.make_dir { .NewFolderTitle } else { .NewFileTitle })
+    let cols = v.width()
+    let w: u16 = if cols < 50 { cols } else { 50 }
+    tui.kit.modal(mut v, "prompt", title, .{ width: .fixed(w), backdrop: true, trap_focus: true }) { mut v =>
+        tui.text_input_themed(mut v, "name", mut app.input, app.lang.text(.NamePlaceholder), height: .fixed(1))
+        if app.note_bad {
+            v.text_untrusted(app.note, width: .Fill, wrap: true, foreground: th.danger.foreground)
+        } else {
+            v.text(app.lang.text(.DialogHint), foreground: th.quiet.foreground)
+        }
+    }
+    v.on_backdrop_click(.Cancel)
+}
+
+/// Draws one frame. It takes `app` by `mut` to note how many rows fit.
+pub fn draw(mut app: App, mut v: tui.View<Msg>) {
+    let th = v.theme()
+    let rows = v.height().to_u64()
+    // The breadcrumb, two dividers, the status line and the key hints.
+    app.view_rows = if rows > 6 { rows - 5 } else { 1 }
+    app.settle()
+    let cols = v.width().to_u64()
+    // Side by side when both fit; otherwise whichever has the keyboard takes the screen.
+    let open = app.viewer.is_open()
+    let both = open && cols >= 70
+    let show_list = both || !(app.mode is .Viewer)
+    let list_cols = if both { cols * 2 / 5 } else { cols }
+    let x = if both { list_cols + 1 } else { 0 }
+    let show_viewer = open && (both || !show_list)
+    let focused = app.mode is .Viewer
+    app.viewer_x = if show_viewer { .Some(x) } else { .None }
+    v.col(width: .Fill, height: .Fill, background: th.base) { mut v =>
+        draw_crumbs(app, mut v)
+        v.divider(foreground: th.border)
+        v.row(width: .Fill, height: .Fill) { mut v =>
+            if show_list {
+                v.col(width: .fixed(list_cols.to_u16()), height: .Fill, clip: true) { mut v => draw_list(app, mut v) }
+            }
+            if both { v.divider(foreground: th.border, axis: .Vertical) }
+            if show_viewer { draw_viewer(mut app.viewer, focused, x, cols - x, app.view_rows, mut v) }
+        }
+        v.divider(foreground: th.border)
+        let status = if app.note.is_empty() || app.mode is .Prompt {
+            app.lang.text(.Items(app.entries.len()))
+        } else {
+            app.note.clone()
+        }
+        let ink = if app.note_bad { th.danger.foreground } else { th.text.foreground }
+        v.row(width: .Fill, height: .fixed(1), padding: .x(1)) { v =>
+            v.text_untrusted(status, width: .Fill, foreground: ink)
+        }
+        let hints: Text = if app.mode is .Crumbs {
+            .HintsPath
+        } else if app.mode is .Viewer {
+            .HintsViewer
+        } else if cols < 116 {
+            .HintsList
+        } else {
+            .HintsListWide
+        }
+        v.row(width: .Fill, height: .fixed(1), padding: .x(1)) { v =>
+            v.text(app.lang.text(hints), width: .Fill, foreground: th.quiet.foreground)
+        }
+    }
+    if app.mode is .Prompt { draw_prompt(mut app, mut v) }
+}

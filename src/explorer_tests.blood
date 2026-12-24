@@ -1,0 +1,363 @@
+namespace blooder
+
+/// /home/ana/{docs/{a.txt,sub/},notas.txt,.oculto}
+priv fn seed() -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/home/ana/docs/sub")?
+    std.sys.write_text("/home/ana/docs/a.txt", "uno")?
+    std.sys.write_text("/home/ana/docs/sub/b.txt", "dos")?
+    std.sys.write_text("/home/ana/notas.txt", "notas")?
+    std.sys.write_text("/home/ana/.oculto", "")?
+}
+
+/// A clipboard that is the file `/portapapeles`.
+layer Clipboard.InFile: Clipboard needs { std.sys.Fs } {
+    fn put(text: str) -> Copied {
+        if (try std.sys.write_text("/portapapeles", text)).is_ok() { .Desktop } else { .Failed }
+    }
+}
+
+priv fn key(code: u32) -> terminal.Event { .Key { code, mods: 0, kind: terminal.KEY_PRESS } }
+
+priv fn press(mut app: App, codes: Vec<u32>) -> () needs { std.sys.Fs, Clipboard } {
+    for c in codes { let _ = on_event(mut app, key(c), b"") }
+}
+
+/// Clicks the first place `text` shows on screen row `row`.
+priv fn click(mut app: App, mut ui: tui.TestApp<Msg>, row: u64, text: str) -> bool needs { std.sys.Fs } {
+    ui.draw { mut v => draw(mut app, mut v) }
+    let line = ui.row(row)
+    let at = line.find(text) ?? line.len()
+    if at == line.len() { return false }
+    let col = line[0..at].str_width()
+    if ui.click(col.to_u16(), row.to_u16()) is .Some(i) {
+        let _ = update(mut app, ui.rt.view.msgs[i])
+        return true
+    }
+    false
+}
+
+test "a path splits into its breadcrumb" {
+    let c = crumbs_of("/home/ana/docs")
+    assert c.len() == 4
+    assert c[0].path == "/" && c[1].path == "/home" && c[3].label == "docs" && c[3].path == "/home/ana/docs"
+    assert crumbs_of("/").len() == 1
+}
+
+test "directories come first and hidden files stay out" {
+    provide { std.sys.MemFs, Clipboard.InFile } {
+        seed()?
+        let l = read_dir("/home/ana", false)?
+        assert l.entries.len() == 2
+        assert l.entries[0].name == "docs" && l.entries[0].is_dir
+        assert l.entries[1].name == "notas.txt" && l.entries[1].len == 5
+        assert read_dir("/home/ana", true)?.entries.len() == 3
+    }
+}
+
+test "the arrow keys enter a directory and go back up to it" {
+    provide { std.sys.MemFs, Clipboard.InFile } {
+        seed()?
+        let app = App.open("/home/ana", .En)
+        press(mut app, [terminal.KEY_ENTER])
+        assert app.cwd == "/home/ana/docs"
+        press(mut app, [terminal.KEY_BACKSPACE])
+        assert app.cwd == "/home/ana" && app.selected_name() == "docs"
+    }
+}
+
+test "the keyboard walks the breadcrumb" {
+    provide { std.sys.MemFs, Clipboard.InFile } {
+        seed()?
+        let app = App.open("/home/ana/docs", .En)
+        press(mut app, [terminal.KEY_TAB, terminal.KEY_LEFT, terminal.KEY_LEFT])
+        assert app.mode == .Crumbs && app.crumb == 1
+        press(mut app, [terminal.KEY_ENTER])
+        assert app.cwd == "/home" && app.mode == .List && app.selected_name() == "ana"
+    }
+}
+
+test "clicking a crumb goes there, and clicking a row twice opens it" {
+    provide { std.sys.MemFs, Clipboard.InFile } {
+        seed()?
+        let app = App.open("/home/ana/docs", .En)
+        let ui = tui.TestApp.new<Msg>(80, 12)
+        assert click(mut app, mut ui, 0, "ana")
+        assert app.cwd == "/home/ana"
+        assert click(mut app, mut ui, 3, "notas.txt")
+        assert app.selected_name() == "notas.txt" && app.cwd == "/home/ana"
+        assert click(mut app, mut ui, 2, "docs")
+        assert click(mut app, mut ui, 2, "docs")
+        assert app.cwd == "/home/ana/docs"
+    }
+}
+
+test "a breadcrumb too long for the screen keeps its end, and the rest is one click away" {
+    provide { std.sys.MemFs, Clipboard.InFile } {
+        std.sys.Fs.make_dir_all("/primero/segundo/tercero/cuarto/quinto")?
+        let app = App.open("/primero/segundo/tercero/cuarto/quinto", .En)
+        let ui = tui.TestApp.new<Msg>(40, 12)
+        ui.draw { mut v => draw(mut app, mut v) }
+        assert ui.row(0).contains("quinto") && !ui.row(0).contains("primero")
+        assert click(mut app, mut ui, 0, "…")
+        assert app.cwd != "/primero/segundo/tercero/cuarto/quinto"
+        press(mut app, [terminal.KEY_TAB, terminal.KEY_HOME])
+        ui.draw { mut v => draw(mut app, mut v) }
+        assert ui.row(0).contains("/")
+    }
+}
+
+test "copy and paste never overwrites" {
+    provide { std.sys.MemFs, Clipboard.InFile } {
+        seed()?
+        let app = App.open("/home/ana/docs", .En)
+        press(mut app, [terminal.KEY_END, 'c', 'v', 'v'])
+        assert std.sys.Fs.read_text("/home/ana/docs/a.txt")? == "uno"
+        assert std.sys.Fs.read_text("/home/ana/docs/a (copy).txt")? == "uno"
+        assert std.sys.Fs.exists("/home/ana/docs/a (copy 2).txt")?
+    }
+}
+
+test "a directory is copied whole, and cutting moves it" {
+    provide { std.sys.MemFs, Clipboard.InFile } {
+        seed()?
+        assert paste("/home/ana/docs", "/home", false, "copy")? is .Done(_)
+        assert std.sys.Fs.read_text("/home/docs/sub/b.txt")? == "dos"
+        assert std.sys.Fs.exists("/home/ana/docs/sub/b.txt")?
+
+        std.sys.write_text("/home/notas.txt", "otras")?
+        let app = App.open("/home/ana", .En)
+        press(mut app, [terminal.KEY_END, 'x', terminal.KEY_BACKSPACE, 'v'])
+        assert !std.sys.Fs.exists("/home/ana/notas.txt")?
+        assert std.sys.Fs.read_text("/home/notas.txt")? == "otras"
+        assert std.sys.Fs.read_text("/home/notas (copy).txt")? == "notas"
+        assert app.clip is .None
+    }
+}
+
+test "a directory can't go inside itself, and pasting a cut in place does nothing" {
+    provide { std.sys.MemFs, Clipboard.InFile } {
+        seed()?
+        assert paste("/home/ana/docs", "/home/ana/docs/sub", false, "copy")? is .IntoItself
+        assert paste("/home/ana/docs", "/home/ana/docs", true, "copy")? is .IntoItself
+        assert paste("/home/ana/docs", "/home/ana", true, "copy")? is .SamePlace
+        assert std.sys.Fs.read_text("/home/ana/docs/a.txt")? == "uno"
+        // A sibling whose name starts the same is a different directory.
+        std.sys.Fs.make_dir_all("/home/ana/docs2")?
+        assert paste("/home/ana/docs", "/home/ana/docs2", false, "copy")? is .Done(_)
+    }
+}
+
+test "a new file is created, and an existing one is refused" {
+    provide { std.sys.MemFs, Clipboard.InFile } {
+        seed()?
+        let app = App.open("/home/ana", .En)
+        let ui = tui.TestApp.new<Msg>(80, 20)
+        press(mut app, ['n', 'q', '.', 'm', 'd'])
+        ui.draw { mut v => draw(mut app, mut v) }
+        assert ui.contains("New file") && ui.contains("q.md")
+        press(mut app, [terminal.KEY_ENTER])
+        assert std.sys.Fs.read_text("/home/ana/q.md")? == "" && app.selected_name() == "q.md"
+
+        press(mut app, ['n'])
+        app.input.set_text("notas.txt")
+        press(mut app, [terminal.KEY_ENTER])
+        assert app.mode == .Prompt && app.note_bad
+        assert std.sys.Fs.read_text("/home/ana/notas.txt")? == "notas"
+        press(mut app, [terminal.KEY_ESCAPE])
+        assert app.mode == .List
+
+        press(mut app, ['N'])
+        app.input.set_text("../fuera")
+        press(mut app, [terminal.KEY_ENTER])
+        assert app.note_bad && !std.sys.Fs.exists("/home/fuera")?
+    }
+}
+
+test "a directory that is gone leaves the explorer where it was" {
+    provide { std.sys.MemFs, Clipboard.InFile } {
+        seed()?
+        let app = App.open("/home/ana", .En)
+        std.sys.Fs.remove_tree("/home/ana/docs")?
+        press(mut app, [terminal.KEY_ENTER])
+        assert app.cwd == "/home/ana" && app.note_bad
+    }
+}
+
+test "on a real disk, links stay links and permissions survive" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.with_prefix("explorer")?
+        defer std.test.TempDir.close_quiet(move t)
+        std.sys.Fs.make_dir_all(t.join("src"))?
+        std.sys.Fs.make_dir_all(t.join("dst"))?
+        std.sys.write_text(t.join("src/f"), "hola")?
+        std.sys.Fs.symlink("f", t.join("src/link"))?
+        std.sys.Fs.symlink("nada", t.join("src/roto"))?
+        assert paste(t.join("src"), t.join("dst"), false, "copy")? is .Done(_)
+        assert std.sys.Fs.read_link(t.join("dst/src/link"))? == "f"
+        assert std.sys.Fs.read_link(t.join("dst/src/roto"))? == "nada"
+        assert std.sys.Fs.read_text(t.join("dst/src/f"))? == "hola"
+        assert std.sys.Fs.stat(t.join("dst/src/f"))?.mode == std.sys.Fs.stat(t.join("src/f"))?.mode
+        create_file(t.join("dst"), "nuevo")?
+        let again = try { create_file(t.join("dst"), "nuevo")?; true } catch { std.sys.IoError { .. } => false }
+        assert !again
+    }
+}
+
+test "sizes read well" {
+    assert human_size(0) == "0 B" && human_size(1023) == "1023 B" && human_size(1536) == "1.5 KB"
+}
+
+test "the key hints fit in 80 columns" {
+    provide { std.sys.MemFs, Clipboard.InFile } {
+        seed()?
+        let app = App.open("/home/ana", .En)
+        let ui = tui.TestApp.new<Msg>(80, 12)
+        ui.draw { mut v => draw(mut app, mut v) }
+        assert ui.row(11).contains("q quit")
+    }
+}
+
+priv fn press_with(mut app: App, code: u32, mods: u8) -> () needs { std.sys.Fs, Clipboard } {
+    let _ = on_event(mut app, .Key { code, mods, kind: terminal.KEY_PRESS }, b"")
+}
+
+priv fn mouse_at(mut app: App, kind: u8, col: u64, row: u64) -> () needs { std.sys.Fs, Clipboard } {
+    let _ = on_event(mut app, .Mouse { kind, button: 0, col: col.to_u32(), row: row.to_u32(), mods: 0 }, b"")
+}
+
+test "Enter opens a text file on the right, next to the list" {
+    provide { std.sys.MemFs, Clipboard.InFile } {
+        seed()?
+        let app = App.open("/home/ana", .En)
+        press(mut app, [terminal.KEY_END, terminal.KEY_ENTER])
+        assert app.mode == .Viewer
+        let ui = tui.TestApp.new<Msg>(100, 12)
+        ui.draw { mut v => draw(mut app, mut v) }
+        assert ui.row(2).contains("docs") && ui.row(2).contains("notas.txt")
+        assert ui.row(3).find("1 notas")? >= 40
+        assert ui.row(11).contains("Esc files")
+    }
+}
+
+test "the viewer keeps its state while the list has the keyboard" {
+    provide { std.sys.MemFs, Clipboard.InFile } {
+        seed()?
+        std.sys.write_text("/home/ana/largo.txt", "a1\nb2\nc3\nd4\ne5\nf6\ng7\nh8\ni9\n")?
+        let app = App.open("/home/ana", .En)
+        let ui = tui.TestApp.new<Msg>(100, 10)
+        ui.draw { mut v => draw(mut app, mut v) }
+        press(mut app, [terminal.KEY_DOWN, terminal.KEY_ENTER])
+        ui.draw { mut v => draw(mut app, mut v) }
+        press(mut app, [terminal.KEY_DOWN, terminal.KEY_DOWN, terminal.KEY_DOWN, terminal.KEY_DOWN, terminal.KEY_DOWN, terminal.KEY_DOWN])
+        press_with(mut app, terminal.KEY_RIGHT, terminal.MOD_SHIFT)
+        let (cursor, top) = (app.viewer.cursor, app.viewer.top)
+        assert cursor == 19 && top > 0
+
+        press(mut app, [terminal.KEY_ESCAPE])
+        assert app.mode == .List
+        // Moving around, even into another directory, leaves it alone.
+        press(mut app, [terminal.KEY_HOME, terminal.KEY_ENTER, terminal.KEY_BACKSPACE, terminal.KEY_DOWN])
+        ui.draw { mut v => draw(mut app, mut v) }
+        assert ui.contains("g7") && app.viewer.path == "/home/ana/largo.txt"
+        assert app.viewer.cursor == cursor && app.viewer.top == top && app.viewer.selection() is .Some(_)
+
+        // Enter on the same file gives it back as it was; on another one replaces it.
+        press(mut app, [terminal.KEY_ENTER])
+        assert app.mode == .Viewer && app.viewer.cursor == cursor && app.viewer.top == top
+        press(mut app, [terminal.KEY_ESCAPE, terminal.KEY_END, terminal.KEY_ENTER])
+        assert app.viewer.path == "/home/ana/notas.txt" && app.viewer.cursor == 0
+        press(mut app, ['q'])
+        assert app.mode == .List && !app.viewer.is_open()
+    }
+}
+
+test "copying takes the selection, or else the line" {
+    provide { std.sys.MemFs, Clipboard.InFile } {
+        std.sys.write_text("/t.txt", "uno dos\r\ntrés\n\ncuatro")?
+        let app = App.open("/", .En)
+        press(mut app, [terminal.KEY_ENTER, 'c'])
+        assert std.sys.Fs.read_text("/portapapeles")? == "uno dos"
+
+        press(mut app, [terminal.KEY_RIGHT, terminal.KEY_RIGHT, terminal.KEY_RIGHT, terminal.KEY_RIGHT])
+        press_with(mut app, terminal.KEY_DOWN, terminal.MOD_SHIFT)
+        press_with(mut app, 'c', terminal.MOD_CTRL)
+        assert std.sys.Fs.read_text("/portapapeles")? == "dos\r\ntrés"
+
+        press(mut app, ['g', 'v', terminal.KEY_RIGHT, terminal.KEY_RIGHT, 'c'])
+        assert std.sys.Fs.read_text("/portapapeles")? == "un"
+
+        press(mut app, ['a', 'c'])
+        assert std.sys.Fs.read_text("/portapapeles")? == "uno dos\r\ntrés\n\ncuatro"
+        assert std.sys.Fs.read_text("/t.txt")? == "uno dos\r\ntrés\n\ncuatro"
+    }
+}
+
+test "dragging the mouse selects text" {
+    provide { std.sys.MemFs, Clipboard.InFile } {
+        std.sys.write_text("/t.txt", "hola mundo\nadiós")?
+        std.sys.write_text("/z.txt", "otro")?
+        let app = App.open("/", .En)
+        let ui = tui.TestApp.new<Msg>(100, 12)
+        press(mut app, [terminal.KEY_ENTER, terminal.KEY_ESCAPE])
+        ui.draw { mut v => draw(mut app, mut v) }
+        let line = ui.row(3)
+        let x = line[0..line.find("mundo")?].str_width()
+        mouse_at(mut app, terminal.MOUSE_PRESS, x, 3)
+        assert app.mode == .Viewer
+        mouse_at(mut app, terminal.MOUSE_DRAG, x + 5, 3)
+        mouse_at(mut app, terminal.MOUSE_RELEASE, x + 5, 3)
+        press(mut app, ['c'])
+        assert std.sys.Fs.read_text("/portapapeles")? == "mundo"
+        // The wheel scrolls what's under it.
+        mouse_at(mut app, terminal.MOUSE_SCROLL_DOWN, 1, 3)
+        assert app.selected == 1
+    }
+}
+
+test "tabs, wide characters and escapes keep their columns" {
+    let d = Viewer.of_text("/x", "\ta中b\u{1b}[31mz\n")
+    d.w = 40
+    d.h = 5
+    assert d.line_count() == 1
+    assert d.col_of(1) == 4 && d.col_of(2) == 5 && d.col_of(5) == 7
+    assert d.at_col(0, 5) == 2 && d.at_col(0, 6) == 2 && d.at_col(0, 7) == 5
+    let runs = d.runs(0, false)
+    assert runs.len() == 1 && runs[0].text == "    a中b·[31mz"
+    // Scrolled into the middle of the wide character.
+    d.left = 6
+    d.w = 3
+    assert d.runs(0, false)[0].text == " b·"
+}
+
+test "the cursor walks the whole text and back" {
+    let d = Viewer.of_text("/x", "añ\r\n\n中x")
+    // a, ñ, line break, line break, 中, x.
+    let stops: Vec<u64> = [0]
+    while d.cursor < d.text.len() {
+        let _ = d.move_key(terminal.KEY_RIGHT, false, false)
+        stops.push(d.cursor)
+    }
+    assert stops == [0, 1, 3, 5, 6, 9, 10]
+    for i in 1..stops.len() {
+        let _ = d.move_key(terminal.KEY_LEFT, false, false)
+        assert d.cursor == stops[stops.len() - 1 - i]
+    }
+}
+
+test "binary files are refused and an empty one opens" {
+    provide { std.sys.MemFs, Clipboard.InFile } {
+        std.sys.Fs.write("/b.bin", [127, 69, 0, 1])?
+        std.sys.Fs.write("/l.txt", [97, 0xF1, 111])?
+        std.sys.write_text("/vacio", "")?
+        assert open_text("/b.bin")? is .NotText
+        assert open_text("/l.txt")? is .NotText
+        let app = App.open("/", .En)
+        press(mut app, [terminal.KEY_ENTER])
+        assert app.mode == .List && app.note_bad && !app.viewer.is_open()
+        press(mut app, [terminal.KEY_END, terminal.KEY_ENTER, terminal.KEY_DOWN, 'a', 'c'])
+        assert app.mode == .Viewer && app.viewer.cursor == 0
+        let ui = tui.TestApp.new<Msg>(60, 12)
+        ui.draw { mut v => draw(mut app, mut v) }
+        assert ui.row(2).contains("vacio") && !ui.contains("b.bin")
+    }
+}

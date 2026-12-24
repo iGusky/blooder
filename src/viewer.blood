@@ -1,0 +1,356 @@
+/// A read-only view of one text file: a cursor, a selection and a scroll position.
+namespace blooder
+
+/// Bigger files are refused rather than freezing the screen.
+const MAX_TEXT: u64 = 16_777_216
+const TAB_WIDTH: u64 = 4
+
+pub struct Viewer {
+    path: str
+    name: str
+    text: str
+    /// Where each line starts in `text`.
+    starts: Vec<u64>
+    /// First line and first column on screen.
+    top: u64 = 0
+    left: u64 = 0
+    /// A byte offset into `text`, always at the edge of a character.
+    cursor: u64 = 0
+    /// The column the cursor wants, kept while moving through shorter lines.
+    goal: u64 = 0
+    /// The other end of the selection.
+    anchor: Option<u64> = .None
+    /// Whether plain arrows extend the selection (`v`).
+    marking: bool = false
+    dragging: bool = false
+    /// Where the text sits on screen, as of the last frame.
+    x: u64 = 0
+    y: u64 = 0
+    w: u64 = 1
+    h: u64 = 1
+}
+
+/// What opening a file gave.
+pub enum Opened {
+    Text(Viewer)
+    TooBig
+    NotText
+}
+
+pub fn Viewer.of_text(path: str, move text: str) -> Viewer {
+    let starts: Vec<u64> = [0]
+    let bytes: [u8] = text
+    for i in 0..bytes.len() {
+        // The newline that ends the file doesn't start another line.
+        if bytes[i] == '\n' && i + 1 < bytes.len() { starts.push(i + 1) }
+    }
+    Viewer { path: path.clone(), name: std.path.file_name(path) ?? path.clone(), text, starts }
+}
+
+/// Reads `path` if it's a UTF-8 text file.
+pub fn open_text(path: str) -> Opened needs { std.sys.Fs } fails { std.sys.IoError } {
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+    if !(st.kind is .File) { return .NotText }
+    if st.len > MAX_TEXT { return .TooBig }
+    let bytes = std.sys.Fs.read_regular_bounded(path, MAX_TEXT)?
+    for b in bytes.view_of() {
+        if b == 0 { return .NotText }
+    }
+    try {
+        .Text(Viewer.of_text(path, bytes.to_str()?))
+    } catch { std.Malformed { .. } => .NotText }
+}
+
+/// Whether it holds a file, rather than being the empty one that stands for none.
+pub fn Viewer.is_open(d: Viewer) -> bool { !d.path.is_empty() }
+
+/// Starts marking at the cursor, or stops and drops the selection.
+fn Viewer.toggle_marking(mut d: Viewer) {
+    d.marking = !d.marking
+    d.anchor = if d.marking { .Some(d.cursor) } else { .None }
+}
+
+pub fn Viewer.line_count(d: Viewer) -> u64 { d.starts.len() }
+
+/// The line holding byte `at`.
+pub fn Viewer.line_of(d: Viewer, at: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = d.starts.len()
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2
+        if d.starts[mid] <= at { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+/// Where line `line` ends, without its line break.
+pub fn Viewer.line_end(d: Viewer, line: u64) -> u64 {
+    let start = d.starts[line]
+    let end = if line + 1 < d.starts.len() { d.starts[line + 1] } else { d.text.len() }
+    if end > start && d.text.byte(end - 1) == '\n' { end -= 1 }
+    if end > start && d.text.byte(end - 1) == '\r' { end -= 1 }
+    end
+}
+
+/// Whether the character at `at` has to be drawn as something else: it could upset the terminal.
+priv fn unprintable(s: str, at: u64, end: u64) -> bool {
+    let b = s.byte(at)
+    if b >= 32 && b < 127 { return false }
+    terminal.has_term_hazard(s[at..end])
+}
+
+/// The end of the character at `at`, and the cells it takes when it starts at column `col`.
+priv fn step(s: str, at: u64, end: u64, col: u64) -> (u64, u64) {
+    let b = s.byte(at)
+    if b == '\t' { return (at + 1, TAB_WIDTH - col % TAB_WIDTH) }
+    let next = std.text.cluster_bounded(s, at, end).end
+    if unprintable(s, at, next) { return (next, 1) }
+    let w = ui.tokens.cluster_width_with(s, at, next, .Unicode)
+    (next, std.num.max<u64>(w, 1))
+}
+
+/// The column of byte `at`.
+pub fn Viewer.col_of(d: Viewer, at: u64) -> u64 {
+    let line = d.line_of(at)
+    let end = std.num.min<u64>(at, d.line_end(line))
+    let i = d.starts[line]
+    let col: u64 = 0
+    while i < end {
+        let (next, w) = step(d.text, i, end, col)
+        i = next
+        col += w
+    }
+    col
+}
+
+/// The byte at column `col` of `line`, or the line's end if it's shorter.
+pub fn Viewer.at_col(d: Viewer, line: u64, col: u64) -> u64 {
+    let end = d.line_end(line)
+    let i = d.starts[line]
+    let c: u64 = 0
+    while i < end {
+        let (next, w) = step(d.text, i, end, c)
+        if c + w > col { return i }
+        i = next
+        c += w
+    }
+    end
+}
+
+/// The selected bytes, if any.
+pub fn Viewer.selection(d: Viewer) -> Option<(u64, u64)> {
+    let .Some(a) = d.anchor else { return .None }
+    if a == d.cursor { return .None }
+    .Some((std.num.min<u64>(a, d.cursor), std.num.max<u64>(a, d.cursor)))
+}
+
+/// What `c` copies: the selection, or else the cursor's line.
+pub fn Viewer.to_copy(d: Viewer) -> str {
+    if d.selection() is .Some(range) {
+        let (a, b) = range
+        return d.text[a..b].clone()
+    }
+    let line = d.line_of(d.cursor)
+    d.text[d.starts[line]..d.line_end(line)].clone()
+}
+
+/// Scrolls just enough to show the cursor.
+fn Viewer.reveal(mut d: Viewer) {
+    let line = d.line_of(d.cursor)
+    if line < d.top { d.top = line }
+    if line >= d.top + d.h { d.top = line + 1 - d.h }
+    let col = d.col_of(d.cursor)
+    if col < d.left { d.left = col }
+    if col >= d.left + d.w { d.left = col + 1 - d.w }
+}
+
+/// Scrolls without moving the cursor.
+pub fn Viewer.scroll(mut d: Viewer, down: bool, n: u64) {
+    d.top = if down { d.top + n } else { d.top - std.num.min<u64>(n, d.top) }
+    d.clamp()
+}
+
+fn Viewer.clamp(mut d: Viewer) {
+    let n = d.line_count()
+    let last = if n > d.h { n - d.h } else { 0 }
+    d.top = std.num.min<u64>(d.top, last)
+}
+
+/// Starts or drops the selection before the cursor moves.
+fn Viewer.hold(mut d: Viewer, extend: bool) {
+    if !(extend || d.marking) {
+        d.anchor = .None
+    } else if d.anchor is .None {
+        d.anchor = .Some(d.cursor)
+    }
+}
+
+fn Viewer.put(mut d: Viewer, at: u64) {
+    d.cursor = at
+    d.goal = d.col_of(at)
+    d.reveal()
+}
+
+fn Viewer.vertical(mut d: Viewer, down: bool, n: u64) {
+    let line = d.line_of(d.cursor)
+    let to = if down {
+        std.num.min<u64>(line + n, d.line_count() - 1)
+    } else {
+        line - std.num.min<u64>(n, line)
+    }
+    d.cursor = d.at_col(to, d.goal)
+    d.reveal()
+}
+
+fn Viewer.left_of(d: Viewer, at: u64) -> u64 {
+    let line = d.line_of(at)
+    let i = d.starts[line]
+    if at <= i { return if line > 0 { d.line_end(line - 1) } else { at } }
+    let end = d.line_end(line)
+    if at > end { return end }
+    end = at
+    let prev = i
+    while i < end {
+        prev = i
+        let (next, _) = step(d.text, i, end, 0)
+        i = next
+    }
+    prev
+}
+
+fn Viewer.right_of(d: Viewer, at: u64) -> u64 {
+    let line = d.line_of(at)
+    let end = d.line_end(line)
+    if at >= end { return if line + 1 < d.line_count() { d.starts[line + 1] } else { at } }
+    let (next, _) = step(d.text, at, end, 0)
+    next
+}
+
+/// Selects the whole file.
+pub fn Viewer.select_all(mut d: Viewer) {
+    d.marking = false
+    d.anchor = .Some(0)
+    d.cursor = d.text.len()
+}
+
+/// Moves the cursor for `code`, answering whether it was a movement key.
+pub fn Viewer.move_key(mut d: Viewer, code: u32, shift: bool, ctrl: bool) -> bool {
+    let page = std.num.max<u64>(d.h, 2) - 1
+    let line = d.line_of(d.cursor)
+    if code == terminal.KEY_UP || code == 'k' {
+        d.hold(shift)
+        d.vertical(false, 1)
+    } else if code == terminal.KEY_DOWN || code == 'j' {
+        d.hold(shift)
+        d.vertical(true, 1)
+    } else if code == terminal.KEY_PAGE_UP {
+        d.hold(shift)
+        d.vertical(false, page)
+    } else if code == terminal.KEY_PAGE_DOWN || code == ' ' {
+        d.hold(shift)
+        d.vertical(true, page)
+    } else if code == terminal.KEY_LEFT || code == 'h' {
+        d.hold(shift)
+        d.put(d.left_of(d.cursor))
+    } else if code == terminal.KEY_RIGHT || code == 'l' {
+        d.hold(shift)
+        d.put(d.right_of(d.cursor))
+    } else if code == 'g' || (code == terminal.KEY_HOME && ctrl) {
+        d.hold(shift)
+        d.put(0)
+    } else if code == 'G' || (code == terminal.KEY_END && ctrl) {
+        // `G` always comes with shift, so there it doesn't mean "select".
+        d.hold(shift && code != 'G')
+        d.put(d.line_end(d.line_count() - 1))
+    } else if code == terminal.KEY_HOME {
+        d.hold(shift)
+        d.put(d.starts[line])
+    } else if code == terminal.KEY_END {
+        d.hold(shift)
+        d.put(d.line_end(line))
+    } else {
+        return false
+    }
+    true
+}
+
+/// The byte under screen cell `col`, `row`, clamped to the text on screen.
+priv fn Viewer.under(d: Viewer, col: u64, row: u64) -> u64 {
+    let r = if row > d.y { std.num.min<u64>(row - d.y, d.h - 1) } else { 0 }
+    let c = if col > d.x { std.num.min<u64>(col - d.x, d.w - 1) } else { 0 }
+    d.at_col(std.num.min<u64>(d.top + r, d.line_count() - 1), d.left + c)
+}
+
+pub fn Viewer.press(mut d: Viewer, col: u64, row: u64) {
+    let at = d.under(col, row)
+    d.marking = false
+    d.dragging = true
+    d.put(at)
+    d.anchor = .Some(at)
+}
+
+/// Extends the selection to the mouse, scrolling when it leaves the text.
+pub fn Viewer.drag(mut d: Viewer, col: u64, row: u64) {
+    if row < d.y { d.scroll(false, 1) }
+    if row >= d.y + d.h { d.scroll(true, 1) }
+    d.put(d.under(col, row))
+}
+
+pub fn Viewer.release(mut d: Viewer) {
+    d.dragging = false
+    if d.selection() is .None { d.anchor = .None }
+}
+
+@derive(Copy, Eq)
+pub enum Paint {
+    Plain
+    Selected
+    Cursor
+}
+
+/// A stretch of a line drawn in one style.
+pub struct Run {
+    text: str
+    paint: Paint
+}
+
+/// What's on screen of `line`: `w` cells from column `left`, cut into styles.
+pub fn Viewer.runs(d: Viewer, line: u64, focused: bool) -> Vec<Run> {
+    let out: Vec<Run> = []
+    let (a, b) = d.selection() ?? (0, 0)
+    let start = d.starts[line]
+    let end = d.line_end(line)
+    let right = d.left + d.w
+    let i = start
+    let col: u64 = 0
+    // One step past the end, for a cursor or a selected line break there.
+    while i <= end && col < right {
+        let at_end = i == end
+        let (next, w): (u64, u64) = if at_end { (end + 1, 1) } else { step(d.text, i, end, col) }
+        let paint: Paint = if focused && (d.cursor == i || (at_end && d.cursor > end && d.line_of(d.cursor) == line)) {
+            .Cursor
+        } else if i >= a && i < b {
+            .Selected
+        } else {
+            .Plain
+        }
+        if at_end && paint == .Plain { break }
+        if col + w > d.left {
+            if out.is_empty() || out[out.len() - 1].paint != paint { out.push(Run { text: "", paint }) }
+            let k = out.len() - 1
+            // A tab, or a wide character cut by either edge, is drawn as blanks.
+            if at_end || d.text.byte(i) == '\t' || col < d.left || col + w > right {
+                let from = std.num.max<u64>(col, d.left)
+                let to = std.num.min<u64>(col + w, right)
+                for _ in from..to { out[k].text.push(" ") }
+            } else if unprintable(d.text, i, next) {
+                out[k].text.push("·")
+            } else {
+                out[k].text.push(d.text[i..next])
+            }
+        }
+        i = next
+        col += w
+    }
+    out
+}
