@@ -19,6 +19,8 @@ jobs:
         run: docker run --rm -v "$PWD:/w" -w /w debian:12 sh tools/package-linux.sh
       - name: It starts on an older system
         run: |
+          # First, so that its progress messages don't mix with the program's.
+          docker pull -q ubuntu:22.04
           out=$(docker run --rm -v "$PWD/dist:/w" ubuntu:22.04 /w/blooder-linux-x86_64/blooder /missing 2>&1 || true)
           echo "$out"
           test "$out" = "blooder: /missing: it doesn't exist"
