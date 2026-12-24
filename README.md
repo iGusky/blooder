@@ -27,6 +27,7 @@ You need Linux on x86-64 or arm64, [Blood](https://github.com/anomalyco/blood#ge
 
 ```sh
 git clone https://github.com/iGusky/blooder.git && cd blooder
+blood pkg fetch
 mkdir -p ~/.local/bin
 blood build -o ~/.local/bin/blooder
 ```

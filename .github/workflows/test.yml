@@ -8,7 +8,7 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: sudo apt-get update && sudo apt-get install -y clang lld
       - name: Install Blood
         run: |
@@ -16,6 +16,7 @@ jobs:
           sh install.sh --version 0.0.21
           rm install.sh
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
       - run: blood check
       - run: blood test
       - run: blood lint

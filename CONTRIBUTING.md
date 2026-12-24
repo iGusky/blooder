@@ -9,8 +9,9 @@ You don't need to know Blood. [docs/TRANSLATING.md](docs/TRANSLATING.md) explain
 ## Code
 
 1. Install [Blood](https://github.com/anomalyco/blood#get-started) and Clang 16 or newer. `package.blood` pins the Blood version, and `blood` downloads it if you have another one.
-2. Try your change with `blood run`.
-3. Before you send it, run all three:
+2. Run `blood pkg fetch` once, to download the packages blooder depends on.
+3. Try your change with `blood run`.
+4. Before you send it, run all three:
 
    ```sh
    blood check

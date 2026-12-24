@@ -6,6 +6,7 @@ Blood is newer than most models' training data, so don't guess its syntax. Run `
 
 ## Commands
 
+- `blood pkg fetch` once after cloning; without it nothing else runs.
 - `blood check` and `blood test` after every edit (both auto-sync disk), and `blood lint` once at the end.
 - `blood run -- DIR` needs a real terminal. To see the program from a script, run it inside `tmux` and read it with `tmux capture-pane -p`.
 
