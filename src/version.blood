@@ -1,0 +1,5 @@
+namespace blooder
+
+/// What `blooder --version` says. A test keeps it equal to the one in `package.blood`, which
+/// programs can't read once they are built.
+pub const VERSION: str = "0.0.2"

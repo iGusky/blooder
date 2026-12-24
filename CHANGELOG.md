@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `blooder --version`, or `-V`, shows the version.
+
 ## 0.0.2
 
 - Edit text files: press `e` in the viewer. With undo and redo, cut, copy and paste, and a warning before losing unsaved changes.

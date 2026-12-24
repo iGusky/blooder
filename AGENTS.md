@@ -15,6 +15,7 @@ Blood is newer than most models' training data, so don't guess its syntax. Run `
 | File | Holds |
 |---|---|
 | `src/main.blood` | Startup: language, first directory, terminal loop |
+| `src/version.blood` | The version that `--version` shows |
 | `src/app.blood` | `App`, the whole state, and what each key and click does |
 | `src/view.blood` | Drawing. Nothing here touches the disk |
 | `src/viewer.blood` | The text viewer: cursor, selection, scrolling |
@@ -40,4 +41,4 @@ Blood is newer than most models' training data, so don't guess its syntax. Run `
 
 - **Add or fix a translation:** follow `docs/TRANSLATING.md`.
 - **Add a key:** handle it in `list_key`, `crumb_key`, `viewer_key` or `edit_key` (`src/app.blood`), name it in the matching `Hints...` text if there's room, add it to the tables in `README.md`, and test it with `press`.
-- **Release:** set `version` in `package.blood`, add a `## VERSION` section to `CHANGELOG.md`, run `blood pkg lock`, and once that is on `main` push the tag `vVERSION`. `.github/workflows/release.yml` does the rest, with `tools/package-linux.sh`.
+- **Release:** set `version` in `package.blood` and `VERSION` in `src/version.blood`, add a `## VERSION` section to `CHANGELOG.md`, run `blood pkg lock`, and once that is on `main` push the tag `vVERSION`. `.github/workflows/release.yml` does the rest, with `tools/package-linux.sh`.

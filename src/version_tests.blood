@@ -1,0 +1,7 @@
+namespace blooder
+
+test "the version is the one in package.blood" {
+    provide { std.sys.Host } {
+        assert std.sys.Fs.read_text("package.blood")?.contains("\n    version: \"${VERSION}\"\n")
+    }
+}

@@ -51,6 +51,7 @@ blood build -o ~/.local/bin/blooder
 ```sh
 blooder         # start in your home directory
 blooder DIR     # start in DIR
+blooder -V      # show the version (or --version)
 ```
 
 | In the list | |
