@@ -1,0 +1,18 @@
+/// Who a file belongs to, as a service because `std.sys.Fs` doesn't tell.
+namespace blooder
+
+pub service Owners {
+    /// Whether putting `copy` in the place of `original` keeps its user and group, and leaves no
+    /// other name (hard link) pointing at the old contents.
+    fn can_replace(original: str, copy: str) -> bool
+}
+
+pub layer Owners.Live: Owners needs { std.os.Libc } {
+    fn can_replace(original: str, copy: str) -> bool {
+        try {
+            let a = std.os.lstat(original)?
+            let b = std.os.lstat(copy)?
+            std.sys.stat_nlink(a) == 1 && std.sys.stat_uid(a) == std.sys.stat_uid(b) && std.sys.stat_gid(a) == std.sys.stat_gid(b)
+        } catch { std.os.Errno { .. } => false }
+    }
+}
