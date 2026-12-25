@@ -1,7 +1,7 @@
 /// blooder: a file explorer for the terminal.
 Package {
     name: "blooder"
-    version: "0.0.2"
+    version: "0.0.3"
     entry: "blooder.main"
     toolchain: "0.0.21"
     ffi: Ffi {}
