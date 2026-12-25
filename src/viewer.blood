@@ -44,6 +44,8 @@ pub enum Opened {
     Text(Viewer)
     TooBig
     NotText
+    /// A device, a pipe or the like.
+    NotFile
 }
 
 pub fn Viewer.of_text(path: str, move text: str) -> Viewer {
@@ -59,7 +61,7 @@ pub fn Viewer.of_text(path: str, move text: str) -> Viewer {
 /// Reads `path` if it's a UTF-8 text file.
 pub fn open_text(path: str) -> Opened needs { std.sys.Fs } fails { std.sys.IoError } {
     let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
-    if !(st.kind is .File) { return .NotText }
+    if !(st.kind is .File) { return .NotFile }
     if st.len > MAX_TEXT { return .TooBig }
     let bytes = std.sys.Fs.read_regular_bounded(path, MAX_TEXT)?
     for b in bytes.view_of() {

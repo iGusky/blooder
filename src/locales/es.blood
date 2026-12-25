@@ -20,7 +20,7 @@ pub fn es(t: blooder.Text) -> str {
         .HintsList => "Enter abrir · Tab ruta · c copiar · x cortar · v pegar · n archivo · q salir",
         .HintsListWide => "Enter abrir · ← subir · Tab ruta · c copiar · x cortar · v pegar · n archivo · N directorio · . ocultos · q salir",
         .HintsPath => "←→ elegir · Enter ir · Esc volver a la lista · q salir",
-        .HintsViewer => "Esc lista · e editar · c copiar · Mayús+flechas o v marcar · a todo · q cerrar",
+        .HintsViewer => "Esc lista · e editar · o otro editor · c copiar · v marcar · a todo · q cerrar",
         .HintsEditor => "Esc salir · Ctrl+S guardar · Ctrl+Z deshacer · Ctrl+Y rehacer · Ctrl+X cortar",
 
         .NewFileTitle => "Nuevo archivo",
@@ -48,6 +48,11 @@ pub fn es(t: blooder.Text) -> str {
         .TooBig(name) => "${name} es demasiado grande para verlo (máximo 16 MB)",
         .NotText(name) => "${name} no es un archivo de texto UTF-8",
 
+        .Opening(name) => "Abriendo fuera de blooder: ${name}",
+        .OpeningIn { what, program } => "Abriendo en ${program}: ${what}. Pulsa O para cambiar de editor",
+        .ChooseProgram(name) => "Elige un programa en la ventana que se abrió, para ${name}",
+        .CantRemember(why) => "No se pudo guardar el editor elegido: ${why}",
+
         .EditingTag => "editando",
         .UnsavedTag => "sin guardar",
         .LeaveTitle => "Cambios sin guardar",
@@ -71,6 +76,10 @@ pub fn es(t: blooder.Text) -> str {
         .WhyNoSpace => "el disco está lleno",
         .WhyReadOnly => "el disco es de solo lectura",
         .WhyTooLong => "el nombre es demasiado largo",
+        .WhyNoScreen => "aquí no hay un escritorio gráfico",
+        .WhyNoProgram => "ningún programa instalado puede abrirlo",
+        .WhyNoDialog => "el sistema no tiene un diálogo para elegir programa",
+        .WhyNotStarted => "no se pudo iniciar el programa",
         .WhyOther(detail) => detail.clone(),
     }
 }

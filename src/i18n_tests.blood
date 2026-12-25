@@ -17,7 +17,7 @@ priv fn samples() -> Vec<Text> {
         .CopyFailed, .NothingToCopy,
         .EditingTag, .UnsavedTag, .LeaveTitle, .LeaveHint, .TextFull, .PasteHint, .WhyShared,
         .WhyNotFound, .WhyDenied, .WhyExists, .WhyNotDir, .WhyCantCopy, .WhyNoSpace, .WhyReadOnly,
-        .WhyTooLong, .WhyOther(WHY),
+        .WhyTooLong, .WhyNoScreen, .WhyNoProgram, .WhyNoDialog, .WhyNotStarted, .CantRemember(WHY), .WhyOther(WHY),
     ]
 }
 
@@ -27,6 +27,7 @@ priv fn named() -> Vec<Text> {
         .FileCopied(NAME), .FileCut(NAME), .FilePasted(NAME), .FileMoved(NAME), .Created(NAME),
         .Saved(NAME), .ChangedOnDisk(NAME),
         .TooBig(NAME), .NotText(NAME),
+        .Opening(NAME), .OpeningIn { what: NAME, program: WHY }, .ChooseProgram(NAME),
         .CantOpen { what: NAME, why: WHY },
         .CantPaste { what: NAME, why: WHY },
         .CantCreate { what: NAME, why: WHY },
@@ -44,7 +45,7 @@ test "every text exists in every language, on one clean line" {
             assert !s.is_empty() && s.trim() == s && !s.contains("\n")
         }
         for t in named() { assert l.text(t).contains(NAME) }
-        let failures: Vec<Text> = [.CantOpen { what: NAME, why: WHY }, .CantPaste { what: NAME, why: WHY }, .CantCreate { what: NAME, why: WHY }, .CantEdit { what: NAME, why: WHY }, .CantSave { what: NAME, why: WHY }]
+        let failures: Vec<Text> = [.CantOpen { what: NAME, why: WHY }, .CantPaste { what: NAME, why: WHY }, .CantCreate { what: NAME, why: WHY }, .CantEdit { what: NAME, why: WHY }, .CantSave { what: NAME, why: WHY }, .CantRemember(WHY), .OpeningIn { what: NAME, program: WHY }]
         for t in failures {
             assert l.text(t).contains(WHY)
         }
@@ -70,7 +71,7 @@ test "the key hints name the real keys" {
         for key in ["c ", "x ", "v ", "n ", "q "] { assert l.text(.HintsList).contains(key) }
         for key in ["← ", "c ", "x ", "v ", "n ", "N ", ". ", "q "] { assert l.text(.HintsListWide).contains(key) }
         for key in ["←→ ", "q "] { assert l.text(.HintsPath).contains(key) }
-        for key in ["e ", "c ", "v ", "a ", "q "] { assert l.text(.HintsViewer).contains(key) }
+        for key in ["e ", "o ", "c ", "v ", "a ", "q "] { assert l.text(.HintsViewer).contains(key) }
         for key in ["Esc ", "Ctrl+S ", "Ctrl+Z ", "Ctrl+Y ", "Ctrl+X "] { assert l.text(.HintsEditor).contains(key) }
         for key in ["s ", "d ", "Esc "] { assert l.text(.LeaveHint).contains(key) }
     }

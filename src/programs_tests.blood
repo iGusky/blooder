@@ -1,0 +1,151 @@
+namespace blooder
+
+const NOTEPAD: str = "[Desktop Entry]\nName=Notepad\nName[es]=Bloc\nExec=notepad %U\nMimeType=text/plain;\n[Desktop Action new]\nName=New Window\nExec=notepad\n"
+
+/// Two editors, a program that isn't one, one that opens no files and a hidden one.
+priv fn seed_desktop() -> Places needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/home/ana/web")?
+    std.sys.write_text("/home/ana/a.txt", "uno")?
+    std.sys.write_text("/home/ana/b.SVG", "<svg/>")?
+    std.sys.write_text("/home/ana/c.png", "\0\0")?
+    std.sys.write_text("/home/ana/d.html", "<p>hola</p>")?
+    std.sys.write_text("/home/ana/e.html", "\0")?
+    std.sys.Fs.make_dir_all("/own")?
+    std.sys.Fs.make_dir_all("/apps")?
+    std.sys.write_text("/apps/notepad.desktop", NOTEPAD)?
+    std.sys.write_text("/apps/code.desktop", "[Desktop Entry]\nName=Code\nExec=code %F\nCategories=TextEditor;IDE;\n")?
+    std.sys.write_text("/apps/viewer.desktop", "[Desktop Entry]\nName=Viewer\nExec=viewer %f\nMimeType=image/png;\n")?
+    std.sys.write_text("/apps/clock.desktop", "[Desktop Entry]\nName=Clock\nExec=clock\nCategories=TextEditor;\n")?
+    std.sys.write_text("/apps/hidden.desktop", "[Desktop Entry]\nName=Hidden\nExec=hidden %f\nNoDisplay=true\nMimeType=text/plain;\n")?
+    Places { has_screen: true, config: "/home/ana/.config", apps: ["/own", "/apps", "/missing"] }
+}
+
+/// Selects `name` and presses `code` on it.
+priv fn press_on(mut app: App, name: str, code: u32) -> () needs { std.sys.Fs, Clipboard, Owners } {
+    app.mode = .List
+    for i in 0..app.entries.len() {
+        if app.entries[i].name == name { app.selected = i }
+    }
+    assert app.selected_name() == name
+    press(mut app, [code])
+}
+
+priv fn take_jobs(mut app: App) -> Vec<Job> { std.mem.take(mut app.jobs) }
+
+test "pictures and binary files go to the system, and web pages stay" {
+    provide { std.sys.MemFs, Clipboard.InFile, Owners.Mine } {
+        let places = seed_desktop()?
+        let app = App.open("/home/ana", .En)
+        app.places = places
+        press_on(mut app, "b.SVG", terminal.KEY_ENTER)
+        assert take_jobs(mut app) == [Job.Default { path: "/home/ana/b.SVG" }]
+        assert app.mode == .List && !app.viewer.is_open() && app.note.contains("b.SVG")
+        press_on(mut app, "c.png", terminal.KEY_ENTER)
+        assert take_jobs(mut app) == [Job.Default { path: "/home/ana/c.png" }]
+        press_on(mut app, "d.html", terminal.KEY_ENTER)
+        assert app.jobs.is_empty() && app.mode == .Viewer && app.viewer.name == "d.html"
+        press_on(mut app, "e.html", terminal.KEY_ENTER)
+        assert app.jobs.is_empty() && app.note_bad
+    }
+}
+
+test "without a screen everything stays inside" {
+    provide { std.sys.MemFs, Clipboard.InFile, Owners.Mine } {
+        let _ = seed_desktop()?
+        let app = App.open("/home/ana", .En)
+        press_on(mut app, "b.SVG", terminal.KEY_ENTER)
+        assert app.mode == .Viewer
+        press_on(mut app, "c.png", terminal.KEY_ENTER)
+        assert app.note_bad
+        press_on(mut app, "a.txt", 'o')
+        assert app.note_bad && app.jobs.is_empty()
+    }
+}
+
+test "a file without a program asks for one, and that isn't remembered" {
+    provide { std.sys.MemFs, Clipboard.InFile, Owners.Mine } {
+        let places = seed_desktop()?
+        let app = App.open("/home/ana", .En)
+        app.places = places
+        let _ = update(mut app, .NoDefault("/home/ana/c.png"))
+        assert take_jobs(mut app) == [Job.Ask { choices: ["code", "notepad", "viewer"], last: "", path: "/home/ana/c.png" }]
+        let _ = update(mut app, .Chosen(.Some("viewer")))
+        assert take_jobs(mut app) == [Job.Launch { desktop: "/apps/viewer.desktop", path: "/home/ana/c.png" }]
+        assert load_editor(app.places) is .None && app.asking is .None
+    }
+}
+
+test "the editor is asked for once, and O changes it" {
+    provide { std.sys.MemFs, Clipboard.InFile, Owners.Mine } {
+        let places = seed_desktop()?
+        let app = App.open("/home/ana", .En)
+        app.places = places
+        let file = "/home/ana/a.txt"
+        press_on(mut app, "a.txt", 'o')
+        assert take_jobs(mut app) == [Job.Ask { choices: ["code", "notepad"], last: "", path: file.clone() }]
+        // A second dialog doesn't open over the first.
+        press(mut app, ['o', 'O'])
+        assert app.jobs.is_empty()
+        // Closing the dialog changes nothing.
+        let _ = update(mut app, .Chosen(.None))
+        assert app.jobs.is_empty() && load_editor(app.places) is .None
+
+        press(mut app, ['o'])
+        let _ = take_jobs(mut app)
+        let _ = update(mut app, .Chosen(.Some("code")))
+        assert take_jobs(mut app) == [Job.Launch { desktop: "/apps/code.desktop", path: file.clone() }]
+
+        // From now on it opens directly, also from the viewer.
+        press(mut app, [terminal.KEY_ENTER, 'o'])
+        assert app.mode == .Viewer && app.note.contains("Code")
+        assert take_jobs(mut app) == [Job.Launch { desktop: "/apps/code.desktop", path: file.clone() }]
+        press(mut app, ['O'])
+        assert take_jobs(mut app) == [Job.Ask { choices: ["code", "notepad"], last: "code", path: file.clone() }]
+        let _ = update(mut app, .Chosen(.Some("notepad")))
+        assert load_editor(app.places) == .Some("notepad")
+
+        // An editor that is gone is asked for again.
+        std.sys.Fs.remove("/apps/notepad.desktop")?
+        let _ = take_jobs(mut app)
+        press(mut app, ['o'])
+        assert take_jobs(mut app) == [Job.Ask { choices: ["code"], last: "notepad", path: file.clone() }]
+    }
+}
+
+test "an answer that arrives while editing leaves the text alone" {
+    provide { std.sys.MemFs, Clipboard.InFile, Owners.Mine } {
+        let places = seed_desktop()?
+        let app = App.open("/home/ana", .En)
+        app.places = places
+        press_on(mut app, "a.txt", terminal.KEY_ENTER)
+        press(mut app, ['o', 'e', 'z'])
+        let _ = update(mut app, .Chosen(.Some("code")))
+        assert app.mode == .Edit && app.viewer.is_dirty()
+        press(mut app, [terminal.KEY_ESCAPE])
+        let _ = update(mut app, .NotStarted("/home/ana/a.txt"))
+        assert app.mode == .Leave && app.viewer.is_dirty()
+    }
+}
+
+test "a program is read from its own group, and the first directory wins" {
+    provide { std.sys.MemFs } {
+        let places = seed_desktop()?
+        let .Some(p) = find_program(places, "notepad") else { return assert false }
+        assert p.name == "Notepad" && p.file == "/apps/notepad.desktop" && p.is_editor
+        std.sys.write_text("/own/notepad.desktop", "[Desktop Entry]\nHidden=true\n")?
+        assert find_program(places, "notepad") is .None
+        assert program_ids(places, true) == ["code"]
+        assert find_program(places, "../apps/code") is .None
+    }
+}
+
+test "the dialog's answer is read, and names can't break its arguments" {
+    assert parse_answer("(uint32 0, {'choice': <'org.gnome.TextEditor'>})\n") == .Program("org.gnome.TextEditor")
+    assert parse_answer("(uint32 1, @a{sv} {})\n") == .Cancelled
+    assert parse_answer("(uint32 2, @a{sv} {})\n") == .Broken
+    assert parse_answer("(uint32 0, {'choice': <'../x'>})\n") == .Broken
+    assert parse_answer("") == .Broken
+    let args = dialog_args("/h", ["a", "b"], "b", "/tmp/it's \\.txt")
+    assert args[3] == "['a', 'b']"
+    assert args[4] == r#"{'filename': <'it\'s \\.txt'>, 'last_choice': <'b'>}"#
+}

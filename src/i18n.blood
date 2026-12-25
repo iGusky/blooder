@@ -44,8 +44,9 @@ pub enum Text {
     /// Path bar (the breadcrumb at the top). At most 78 cells. ←→ choose a directory of the path,
     /// Enter goes there, Esc returns to the list, q quits.
     HintsPath
-    /// Text viewer. At most 78 cells. Esc returns to the file list, e edits, c copies, Shift+arrows or v
-    /// select text, a selects everything, q closes the viewer (not the program).
+    /// Text viewer. At most 78 cells. Esc returns to the file list, e edits here, o opens the file in
+    /// another editor, c copies, v selects text, a selects everything, q closes the viewer (not the
+    /// program).
     HintsViewer
     /// Text editor. At most 78 cells. Esc stops editing, Ctrl+S saves, Ctrl+Z undoes, Ctrl+Y does it
     /// again, Ctrl+X cuts.
@@ -102,6 +103,18 @@ pub enum Text {
     /// This file isn't UTF-8 text: a program, a picture, or an old encoding.
     NotText(str)
 
+    // --- Opening files in other programs. Status line ---
+    /// The file was handed to the system, which opens it in another program, in its own window.
+    Opening(str)
+    /// The file `what` is being opened in the text editor `program`. Also tell them that O (capital)
+    /// chooses another editor.
+    OpeningIn { what: str, program: str }
+    /// The system's dialog to choose a program for this file has just opened, in its own window.
+    ChooseProgram(str)
+    /// The file was opened, but the chosen editor couldn't be saved for the next time. The text is one
+    /// of the reasons below.
+    CantRemember(str)
+
     // --- Editing text ---
     /// Small tag at the right of the file's title while editing, with nothing to save. One short word.
     EditingTag
@@ -153,6 +166,14 @@ pub enum Text {
     WhyReadOnly
     /// Reason: the name is too long for the disk.
     WhyTooLong
+    /// Reason: there is no graphical desktop where another program could open, as over ssh.
+    WhyNoScreen
+    /// Reason: no installed program can open files.
+    WhyNoProgram
+    /// Reason: the system has no dialog to choose a program.
+    WhyNoDialog
+    /// Reason: the other program couldn't be started.
+    WhyNotStarted
     /// Reason: any other failure, in the system's own English words. Usually just the words.
     WhyOther(str)
 }

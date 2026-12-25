@@ -14,12 +14,27 @@ pub enum Mode {
     Prompt
 }
 
-/// Clicks. Indices refer to the frame that was on screen.
-@derive(Copy)
+/// Clicks, and what other programs answered (see `Job`).
 pub enum Msg {
+    /// Indices refer to the frame that was on screen.
     Crumb(u64)
     Row(u64)
     Cancel
+    /// The system has no program for this file.
+    NoDefault(str)
+    /// The program for this file couldn't be started.
+    NotStarted(str)
+    /// The program chosen in the dialog, or `.None` if the user closed it.
+    Chosen(Option<str>)
+    /// The system has no dialog to choose a program.
+    NoDialog
+}
+
+/// What the open dialog is for.
+pub struct Asking {
+    path: str
+    /// Whether the choice is the editor to remember, rather than a program for this file only.
+    editor: bool
 }
 
 /// What was copied or cut.
@@ -52,6 +67,11 @@ pub struct App {
     viewer: Viewer = Viewer.of_text("", "")
     /// The first screen column of the viewer, while it's on screen.
     viewer_x: Option<u64> = .None
+    places: Places = Places {}
+    /// What other programs have to do. `main` takes them from here.
+    jobs: Vec<Job> = []
+    /// While the dialog to choose a program is open.
+    asking: Option<Asking> = .None
 }
 
 /// Opens the explorer at `dir`, which must be an absolute path.
@@ -159,7 +179,106 @@ fn open_selected(mut app: App) -> () needs { std.sys.Fs } {
     }
 }
 
-/// Shows a text file on the right. The one already open just gets the keyboard back.
+/// Asks the system to open `path` with its usual program.
+fn open_outside(mut app: App, path: str) {
+    app.jobs.push(.Default { path: path.clone() })
+    app.say(.Opening(std.path.file_name(path) ?? path.clone()))
+}
+
+/// Shows the dialog to choose a program for `path`.
+fn ask_program(mut app: App, path: str, editor: bool) -> () needs { std.sys.Fs } {
+    let name = std.path.file_name(path) ?? path.clone()
+    if app.asking is .Some(a) {
+        // One dialog at a time: point at the one that's waiting.
+        let waiting = std.path.file_name(a.path) ?? a.path.clone()
+        app.say(.ChooseProgram(waiting))
+        return
+    }
+    let choices = program_ids(app.places, editor)
+    if choices.is_empty() && editor { choices = program_ids(app.places, false) }
+    if choices.is_empty() {
+        app.complain(.CantOpen { what: name, why: app.lang.text(.WhyNoProgram) })
+        return
+    }
+    let last = if editor { load_editor(app.places) ?? "" } else { "" }
+    app.asking = .Some(Asking { path: path.clone(), editor })
+    app.jobs.push(.Ask { choices, last, path: path.clone() })
+    app.say(.ChooseProgram(name))
+}
+
+/// Opens `path` in the user's editor, asking which one the first time, or if `choose`.
+fn open_in_editor(mut app: App, path: str, choose: bool) -> () needs { std.sys.Fs } {
+    let name = std.path.file_name(path) ?? path.clone()
+    if !app.places.has_screen {
+        app.complain(.CantOpen { what: name, why: app.lang.text(.WhyNoScreen) })
+        return
+    }
+    try {
+        if !(std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind is .File) {
+            app.complain(.NotText(name))
+            return
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            app.complain(.CantOpen { what: name.clone(), why: explain(app.lang, kind) })
+            return
+        }
+    }
+    if !choose {
+        // An editor that was uninstalled counts as none.
+        if find_program(app.places, load_editor(app.places) ?? "") is .Some(p) {
+            app.start_editor(p, path)
+            return
+        }
+    }
+    ask_program(mut app, path, true)
+}
+
+fn App.start_editor(mut app: App, p: Program, path: str) {
+    app.jobs.push(.Launch { desktop: p.file.clone(), path: path.clone() })
+    app.say(.OpeningIn { what: std.path.file_name(path) ?? path.clone(), program: p.name.clone() })
+}
+
+/// Uses what was chosen in the dialog.
+fn use_choice(mut app: App, id: str) -> () needs { std.sys.Fs } {
+    let .Some(asked) = std.mem.replace(mut app.asking, .None) else { return }
+    let name = std.path.file_name(asked.path) ?? asked.path.clone()
+    let .Some(p) = find_program(app.places, id) else {
+        app.complain(.CantOpen { what: name, why: app.lang.text(.WhyNotStarted) })
+        return
+    }
+    if !asked.editor {
+        app.jobs.push(.Launch { desktop: p.file.clone(), path: asked.path.clone() })
+        app.say(.Opening(name))
+        return
+    }
+    app.start_editor(p, asked.path)
+    try { save_editor(app.places, id)? } catch {
+        std.sys.IoError { kind, .. } => app.complain(.CantRemember(explain(app.lang, kind)))
+    }
+}
+
+/// Handles what another program answered. It never changes the mode, so it's safe while editing.
+fn answered(mut app: App, msg: Msg) -> () needs { std.sys.Fs } {
+    match msg {
+        .NoDefault(path) => ask_program(mut app, path, false)
+        .NotStarted(path) => app.complain(.CantOpen { what: std.path.file_name(path) ?? path.clone(), why: app.lang.text(.WhyNotStarted) })
+        .Chosen(.Some(id)) => use_choice(mut app, id)
+        .Chosen(.None) => {
+            app.asking = .None
+            app.hush()
+        }
+        .NoDialog => {
+            if std.mem.replace(mut app.asking, .None) is .Some(a) {
+                app.complain(.CantOpen { what: std.path.file_name(a.path) ?? a.path.clone(), why: app.lang.text(.WhyNoDialog) })
+            }
+        }
+        .Crumb(_) | .Row(_) | .Cancel => {}
+    }
+}
+
+/// Shows a text file on the right, and hands any other to the system. The one already open just
+/// gets the keyboard back.
 fn open_file(mut app: App, name: str) -> () needs { std.sys.Fs } {
     let path = std.path.join(app.cwd, name)
     app.hush()
@@ -167,14 +286,18 @@ fn open_file(mut app: App, name: str) -> () needs { std.sys.Fs } {
         app.mode = .Viewer
         return
     }
+    // Without a screen, everything that can be read is read here.
+    let outside = app.places.has_screen && !is_web_page(name)
     try {
         match move open_text(path)? {
+            .Text(_) | .TooBig | .NotText if outside && is_text_picture(name) => open_outside(mut app, path)
             .Text(d) => {
                 app.viewer = d
                 app.mode = .Viewer
             }
+            .TooBig | .NotText if outside => open_outside(mut app, path)
             .TooBig => app.complain(.TooBig(name.clone()))
-            .NotText => app.complain(.NotText(name.clone()))
+            .NotText | .NotFile => app.complain(.NotText(name.clone()))
         }
     } catch {
         std.sys.IoError { kind, .. } => app.complain(.CantOpen { what: name.clone(), why: explain(app.lang, kind) })
@@ -217,7 +340,7 @@ fn start_edit(mut app: App) -> () needs { std.sys.Fs, Owners } {
                 }
             }
             .TooBig => app.complain(.TooBig(name))
-            .NotText => app.complain(.NotText(name))
+            .NotText | .NotFile => app.complain(.NotText(name))
         }
     } catch {
         std.sys.IoError { kind, .. } => app.complain(.CantEdit { what: name.clone(), why: explain(app.lang, kind) })
@@ -346,6 +469,11 @@ fn viewer_key(mut app: App, code: u32, mods: u8) -> tui.Action needs { std.sys.F
     }
     if code == 'e' && !ctrl {
         start_edit(mut app)
+        return .Redraw
+    }
+    if (code == 'o' || code == 'O') && !ctrl {
+        let path = app.viewer.path.clone()
+        open_in_editor(mut app, path, code == 'O')
         return .Redraw
     }
     if code == terminal.KEY_ESCAPE || code == terminal.KEY_TAB {
@@ -480,11 +608,15 @@ fn accept_name(mut app: App) -> () needs { std.sys.Fs } {
     }
 }
 
-/// Handles a click.
+/// Handles a click or an answer.
 pub fn update(mut app: App, msg: Msg) -> tui.Action needs { std.sys.Fs } {
     if msg is .Cancel {
         app.mode = if app.mode is .Leave { .Edit } else { .List }
         app.hush()
+        return .Redraw
+    }
+    if !(msg is .Crumb(_) | .Row(_)) {
+        answered(mut app, msg)
         return .Redraw
     }
     if !may_leave(mut app) { return .Redraw }
@@ -497,7 +629,7 @@ pub fn update(mut app: App, msg: Msg) -> tui.Action needs { std.sys.Fs } {
             app.settle()
             if again { open_selected(mut app) }
         }
-        .Cancel => {}
+        _ => {}
     }
     .Redraw
 }
@@ -516,6 +648,12 @@ fn list_key(mut app: App, code: u32) -> tui.Action needs { std.sys.Fs } {
         'v' => paste_here(mut app)
         'n' => ask_name(mut app, false)
         'N' => ask_name(mut app, true)
+        'o' | 'O' => {
+            if app.selected < app.entries.len() && !app.entries[app.selected].is_dir {
+                let path = std.path.join(app.cwd, app.selected_name())
+                open_in_editor(mut app, path, code == 'O')
+            }
+        }
         'r' => {
             let here = app.selected_name()
             reload(mut app, here)
