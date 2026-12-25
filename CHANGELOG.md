@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Files that aren't text, and pictures such as `.svg`, open in the system's usual program. If there is none, the desktop's dialog asks for one.
+- Open a file in another editor with `o`. The first time, a dialog asks which one; `O` chooses again.
+
 ## 0.0.2
 
 - Edit text files: press `e` in the viewer. With undo and redo, cut, copy and paste, and a warning before losing unsaved changes.

@@ -2,7 +2,7 @@
 namespace blooder
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, Clipboard.Live, Owners.Live } {
+    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, Clipboard.Live, Owners.Live, terminal.TermWakeSys, std.tasks.PoolTasks } {
         let lang = Lang.from_env()
         let args = std.os.args()
         let asked = if args.len() > 0 { args[0].clone() } else { std.sys.home_dir() ?? "/" }
@@ -25,12 +25,69 @@ pub fn main() -> u8 {
         defer std.sync.Channel.release(inbox)
 
         let app = App.open(start, lang)
-        let status = tui.run(
-            mut rt, mut app, config, wake, inbox,
-            { mut a, mut v => draw(mut a, mut v) },
-            { mut a, move msg => update(mut a, msg) },
-            { mut a, ev, rx => on_event(mut a, ev, rx) },
-        )
+        app.places = Places.from_env()
+        let desktop = std.sys.Env.var("XDG_CURRENT_DESKTOP") ?? ""
+        let waker = wake.waker()
+        // Two workers, so files still open while the dialog waits for the user.
+        let launches = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(launches)
+        let dialogs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(dialogs)
+        let status: i32 = 0
+        let quitting = std.sync.Atomic.new(false)
+        scope {
+            let launcher = fork {
+                while true {
+                    let job = try { launches.recv()? } catch { std.sync.ChannelClosed {} => break }
+                    if launch(job) is .Some(msg) {
+                        let _ = inbox.send(msg.clone())
+                        let _ = waker.wake()
+                    }
+                }
+            }
+            let asker = fork {
+                while true {
+                    let job = try { dialogs.recv()? } catch { std.sync.ChannelClosed {} => break }
+                    if ask(job, desktop, quitting) is .Some(msg) {
+                        let _ = inbox.send(msg.clone())
+                        let _ = waker.wake()
+                    }
+                }
+            }
+            status = tui.run(
+                mut rt, mut app, config, wake, inbox,
+                { mut a, mut v => draw(mut a, mut v) },
+                { mut a, move msg =>
+                    let action = update(mut a, msg)
+                    hand_out(mut a, launches, dialogs)
+                    action
+                },
+                { mut a, ev, rx =>
+                    let action = on_event(mut a, ev, rx)
+                    hand_out(mut a, launches, dialogs)
+                    action
+                },
+            )
+            // Files on their way to a program still get there, but an open dialog is closed. Nobody
+            // reads the inbox any more, so no worker may wait for room in it.
+            quitting.store(true, .Release)
+            std.sync.Channel.close(inbox)
+            std.sync.Channel.close(launches)
+            std.sync.Channel.close(dialogs)
+            std.tasks.Task.join_ok(move asker)
+            std.tasks.Task.join_ok(move launcher)
+        }
         if status == 0 { 0 } else { 1 }
+    }
+}
+
+/// Gives each waiting job to the worker that does it.
+priv fn hand_out(mut app: App, launches: std.sync.Channel<Job>, dialogs: std.sync.Channel<Job>) {
+    for job in std.mem.take(mut app.jobs) {
+        if job is .Ask { .. } {
+            let _ = dialogs.try_send(job.clone())
+        } else {
+            let _ = launches.try_send(job.clone())
+        }
     }
 }

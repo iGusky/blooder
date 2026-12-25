@@ -1,0 +1,270 @@
+/// Opening files in other programs: which ones are installed, which editor the user prefers, and
+/// the commands that start them or ask for one.
+///
+/// Nothing in `App` waits for another program. It leaves a `Job`, `main` hands it to a worker, and
+/// what the user must know comes back as a `Msg`.
+namespace blooder
+
+/// What another program is asked to do.
+@derive(Eq)
+pub enum Job {
+    /// Open `path` with the system's usual program for it. Answers `Msg.NoDefault` if there is none.
+    Default { path: str }
+    /// Open `path` with the program in the file `desktop`. Answers `Msg.NotStarted` if it fails.
+    Launch { desktop: str, path: str }
+    /// Show the system's dialog to choose one of `choices`, with `last` already marked. Answers
+    /// `Msg.Chosen` or `Msg.NoDialog`.
+    Ask { choices: Vec<str>, last: str, path: str }
+}
+
+/// Where the desktop keeps things. The default is a system without a desktop, such as a server.
+pub struct Places {
+    /// Whether there's a screen where other programs can open.
+    has_screen: bool = false
+    /// The directory of the user's settings, or empty if unknown.
+    config: str = ""
+    /// The directories with `.desktop` files. The first one that has a program wins.
+    apps: Vec<str> = []
+}
+
+/// An installed program, as its `.desktop` file describes it.
+pub struct Program {
+    /// The file's name without `.desktop`, which is how the desktop refers to it.
+    id: str
+    file: str
+    name: str
+    is_editor: bool
+}
+
+priv fn env_or(name: str, other: str) -> str needs { std.sys.Env } {
+    let v = std.sys.Env.var(name) ?? ""
+    if v.is_empty() { other.clone() } else { v }
+}
+
+pub fn Places.from_env() -> Places needs { std.sys.Env } {
+    let home = std.sys.home_dir() ?? ""
+    let data = env_or("XDG_DATA_HOME", std.path.join(home, ".local/share"))
+    let apps: Vec<str> = [std.path.join(data, "applications")]
+    for dir in env_or("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":") {
+        if dir.starts_with("/") { apps.push(std.path.join(dir, "applications")) }
+    }
+    let screen = "${env_or("WAYLAND_DISPLAY", "")}${env_or("DISPLAY", "")}"
+    Places { has_screen: !screen.is_empty(), config: env_or("XDG_CONFIG_HOME", std.path.join(home, ".config")), apps }
+}
+
+/// Whether `id` is safe to put in a path and in a command. Real ones always are.
+priv fn is_id(id: str) -> bool {
+    for c in id.chars() {
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+        if !(plain || c == '.' || c == '_' || c == '-') { return false }
+    }
+    !id.is_empty() && !id.starts_with(".")
+}
+
+/// Reads the `.desktop` text of the program `id`, or `.None` if it isn't for opening files or asks
+/// not to be shown.
+pub fn parse_program(id: str, file: str, text: str) -> Option<Program> {
+    let p = Program { id: id.clone(), file: file.clone(), name: id.clone(), is_editor: false }
+    let inside = false
+    let takes_files = false
+    for line in text.lines() {
+        if line.starts_with("[") {
+            // The groups after this one are extra menu entries.
+            inside = line.trim() == "[Desktop Entry]"
+            continue
+        }
+        let eq = line.find("=") ?? line.len()
+        if !inside || eq == line.len() { continue }
+        let key = line[0..eq].trim()
+        let value = line[eq + 1..line.len()].trim()
+        if key == "Name" {
+            p.name = value.clone()
+        } else if key == "Exec" {
+            for code in ["%f", "%F", "%u", "%U"] {
+                if value.contains(code) { takes_files = true }
+            }
+        } else if key == "Categories" {
+            if value.split(";").contains("TextEditor") { p.is_editor = true }
+        } else if key == "MimeType" {
+            if value.split(";").contains("text/plain") { p.is_editor = true }
+        } else if (key == "NoDisplay" || key == "Hidden") && value == "true" {
+            return .None
+        }
+    }
+    if takes_files { .Some(p) } else { .None }
+}
+
+/// The program `id`, if it's installed and can open files.
+pub fn find_program(places: Places, id: str) -> Option<Program> needs { std.sys.Fs } {
+    if !is_id(id) { return .None }
+    for dir in places.apps {
+        let file = std.path.join(dir, "${id}.desktop")
+        let text = try { std.sys.Fs.read_text(file)? } catch {
+            std.sys.IoError { .. } | std.Malformed { .. } => continue
+        }
+        return parse_program(id, file, text)
+    }
+    .None
+}
+
+/// The ids of the installed programs that open files: only text editors, or all of them.
+pub fn program_ids(places: Places, editors: bool) -> Vec<str> needs { std.sys.Fs } {
+    let seen = Set.new<str>()
+    let out: Vec<str> = []
+    for dir in places.apps {
+        let found = try { std.sys.Fs.list_lossless(dir)?.entries } catch { std.sys.IoError { .. } => [] }
+        for e in found {
+            if !e.name.ends_with(".desktop") { continue }
+            let id = e.name[0..e.name.len() - 8].clone()
+            if !seen.insert(id.clone()) { continue }
+            if find_program(places, id) is .Some(p) {
+                if p.is_editor || !editors { out.push(id) }
+            }
+        }
+    }
+    out.sort()
+    out
+}
+
+/// The id of the editor the user chose, if they have.
+pub fn load_editor(places: Places) -> Option<str> needs { std.sys.Fs } {
+    if places.config.is_empty() { return .None }
+    try {
+        .Some(std.sys.Fs.read_text(std.path.join(places.config, "blooder/editor"))?.trim().clone())
+    } catch { std.sys.IoError { .. } | std.Malformed { .. } => .None }
+}
+
+/// Remembers the editor the user chose. This file is blooder's own, so it's replaced.
+pub fn save_editor(places: Places, id: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    if places.config.is_empty() { fail std.sys.io(.NotFound, "HOME") }
+    let dir = std.path.join(places.config, "blooder")
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.write_text(std.path.join(dir, "editor"), "${id}\n")?
+}
+
+/// Whether `name` is a picture that happens to be written as text.
+pub fn is_text_picture(name: str) -> bool { has_ending(name, [".svg", ".eps", ".ps", ".xpm", ".xbm"]) }
+
+/// Whether `name` is a web page, which always opens inside blooder.
+pub fn is_web_page(name: str) -> bool { has_ending(name, [".html", ".htm", ".xhtml"]) }
+
+/// Whether `name` ends in one of `endings`, in upper or lower case.
+priv fn has_ending(name: str, endings: Vec<str>) -> bool {
+    let bytes: [u8] = name
+    for ending in endings {
+        if bytes.len() <= ending.len() { continue }
+        let from = bytes.len() - ending.len()
+        let same = true
+        for i in 0..ending.len() {
+            let c = bytes[from + i]
+            let lower: u8 = if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+            if lower != ending.byte(i) { same = false }
+        }
+        if same { return true }
+    }
+    false
+}
+
+/// `s` as a string in GVariant's text format, which `gdbus` reads.
+priv fn quoted(s: str) -> str { "'${s.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n")}'" }
+
+/// The arguments of the dialog's D-Bus method, after its name. `handle` names this dialog.
+pub fn dialog_args(handle: str, choices: Vec<str>, last: str, path: str) -> Vec<str> {
+    let ids: Vec<str> = []
+    for c in choices { ids.push(quoted(c)) }
+    let options = "'filename': <${quoted(std.path.file_name(path) ?? path)}>"
+    if !last.is_empty() { options.push(", 'last_choice': <${quoted(last)}>") }
+    [handle.clone(), "''", "''", "[${std.text.join(ids, ", ")}]", "{${options}}"]
+}
+
+/// What the dialog answered.
+@derive(Eq)
+pub enum Answer {
+    Program(str)
+    Cancelled
+    /// It couldn't be shown.
+    Broken
+}
+
+/// Reads what `gdbus` prints, like `(uint32 0, {'choice': <'org.gnome.TextEditor'>})`. The number
+/// is 0 for a choice and 1 when the user cancels.
+pub fn parse_answer(out: str) -> Answer {
+    if out.starts_with("(uint32 1,") { return .Cancelled }
+    if !out.starts_with("(uint32 0,") { return .Broken }
+    let mark = "'choice': <'"
+    let at = out.find(mark) ?? out.len()
+    if at == out.len() { return .Broken }
+    let from = at + mark.len()
+    let id = out[from..out.find_from("'", from) ?? from]
+    if is_id(id) { .Program(id.clone()) } else { .Broken }
+}
+
+/// The desktop's own "Open with" dialogs, the current desktop's first. They are the ones behind
+/// `org.freedesktop.portal.OpenURI`, which can't be used itself: it doesn't tell what was chosen.
+pub fn dialog_services(desktop: str) -> Vec<str> {
+    let names: Vec<str> = if desktop.contains("KDE") {
+        ["kde", "gtk", "gnome"]
+    } else if desktop.contains("GNOME") {
+        ["gnome", "gtk", "kde"]
+    } else {
+        ["gtk", "gnome", "kde"]
+    }
+    names.map { n => "org.freedesktop.impl.portal.desktop.${n}" }
+}
+
+/// Runs `argv` to its end without letting it write on our screen, answering whether it worked.
+priv fn run_quiet(argv: Vec<str>) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.Command { stdout: .Null, stderr: .Null, ..std.sys.argv_command(argv) }
+    try { std.sys.Process.run_status(cmd)?.status is .Code { code: 0 } } catch { std.sys.IoError { .. } => false }
+}
+
+/// Does a `Default` or `Launch` job. `gio` returns as soon as the program has started.
+pub fn launch(job: Job) -> Option<Msg> needs { std.sys.Process } {
+    match job {
+        .Default { path } => if run_quiet(["gio", "open", path.clone()]) { .None } else { .Some(.NoDefault(path.clone())) },
+        .Launch { desktop, path } => if run_quiet(["gio", "launch", desktop.clone(), path.clone()]) { .None } else { .Some(.NotStarted(path.clone())) },
+        .Ask { .. } => .None,
+    }
+}
+
+const DIALOG_POLL_NS: u64 = 200_000_000
+
+/// Shows the dialog of `service` and waits for it, or until `quitting` is set.
+priv fn ask_service(service: str, handle: str, args: Vec<str>, quitting: std.sync.Atomic<bool>) -> Answer needs { std.sys.Process } {
+    // Its own limit is 25 seconds unless it's told otherwise, and this is its longest.
+    let argv: Vec<str> = ["gdbus", "call", "--session", "--timeout", "2147483", "--dest", service.clone(), "--object-path", "/org/freedesktop/portal/desktop", "--method", "org.freedesktop.impl.portal.AppChooser.ChooseApplication"]
+    for a in args { argv.push(a.clone()) }
+    let cmd = std.sys.Command { stdout: .Capture, stderr: .Null, ..std.sys.argv_command(argv) }
+    let out = std.bytes.Bytes.new()
+    try {
+        let child = std.sys.spawn_stdin(cmd)?
+        let reading = true
+        while reading && !quitting.load(.Acquire) {
+            reading = try { std.sys.PipeChild.read_within(mut child, mut out, DIALOG_POLL_NS)? > 0 } catch {
+                std.sys.IoError { kind: .TimedOut, .. } => true
+                std.sys.IoError { .. } => false
+            }
+        }
+        std.sys.PipeChild.abort(move child)
+        if reading {
+            // The dialog belongs to the desktop, so it would stay there, with nobody to answer to.
+            let _ = run_quiet(["gdbus", "call", "--session", "--timeout", "2", "--dest", service.clone(), "--object-path", handle.clone(), "--method", "org.freedesktop.impl.portal.Request.Close"])
+            return .Cancelled
+        }
+    } catch { std.sys.IoError { .. } => return .Broken }
+    parse_answer(out.to_str() ?? "")
+}
+
+/// Does an `Ask` job with the first dialog that works.
+pub fn ask(job: Job, desktop: str, quitting: std.sync.Atomic<bool>) -> Option<Msg> needs { std.sys.Process } {
+    let .Ask { choices, last, path } = job else { return .None }
+    let handle = "/io/github/igusky/blooder/p${std.sys.Process.pid()}"
+    for service in dialog_services(desktop) {
+        match ask_service(service, handle, dialog_args(handle, choices, last, path), quitting) {
+            .Program(id) => return .Some(.Chosen(.Some(id.clone())))
+            .Cancelled => return .Some(.Chosen(.None))
+            .Broken => {}
+        }
+    }
+    .Some(.NoDialog)
+}
